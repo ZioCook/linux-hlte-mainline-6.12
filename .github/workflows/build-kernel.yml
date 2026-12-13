@@ -37,11 +37,12 @@ jobs:
           echo "deb [arch=armhf] http://ports.ubuntu.com/ubuntu-ports noble main universe" | \
             sudo tee /etc/apt/sources.list.d/ubuntu-ports-armhf.list >/dev/null
           sudo dpkg --add-architecture armhf
-          sudo apt-get update || true
+          sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu-ports-armhf.list -o Dir::Etc::sourceparts=-
           mkdir -p /tmp/bb_dl /tmp/trampoline_initramfs/{bin,sbin,dev,proc,sys,newroot,mnt_data}
           (cd /tmp/bb_dl && apt-get download busybox-static:armhf)
           dpkg-deb -x /tmp/bb_dl/busybox-static_*.deb /tmp/bb_extract
-          cp /tmp/bb_extract/bin/busybox /tmp/trampoline_initramfs/bin/busybox
+          BB=$(find /tmp/bb_extract -name busybox -type f | head -n 1)
+          test -n "$BB" && cp "$BB" /tmp/trampoline_initramfs/bin/busybox
           chmod 0755 /tmp/trampoline_initramfs/bin/busybox
 
           python3 - << 'PYEOF'
