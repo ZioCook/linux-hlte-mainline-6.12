@@ -628,4 +628,27 @@ source "drivers/misc/uacce/Kconfig"
 source "drivers/misc/pvpanic/Kconfig"
 source "drivers/misc/mchp_pci1xxxx/Kconfig"
 source "drivers/misc/keba/Kconfig"
+config SEC_CLASS_HLTE
+	bool "Samsung /sys/class/sec singleton class for hlte"
+	help
+	  Provides the shared /sys/class/sec sysfs class used by
+	  Samsung Galaxy Note 3 (hlte) drivers (touchkey, IR blaster).
+
+config ICE4_IR_HLTE
+	tristate "Lattice iCE40 IR transmitter driver for Samsung hlte"
+	depends on I2C && GPIOLIB && COMMON_CLK && (OF || COMPILE_TEST)
+	select SEC_CLASS_HLTE
+	help
+	  Say Y here to enable the Lattice iCE40 FPGA IR blaster driver
+	  for Samsung Galaxy Note 3 (hlte).
+
+config SSP_HLTE
+	tristate "Samsung Sensor Hub (SSP) SPI driver for Samsung hlte"
+	depends on SPI && IIO && INPUT && GPIOLIB && (OF || COMPILE_TEST)
+	select IIO_BUFFER
+	select IIO_KFIFO_BUF
+	help
+	  Say Y here to enable the Samsung Sensor Hub (SSP) SPI driver
+	  for Samsung Galaxy Note 3 (hlte).
+
 endmenu
