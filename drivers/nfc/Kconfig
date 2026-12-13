@@ -3,6 +3,13 @@
 # Near Field Communication (NFC) devices
 #
 
+config NFC_BCM2079X_HLTE
+	tristate "Broadcom BCM2079x NFC I2C driver for Samsung hlte"
+	depends on I2C && GPIOLIB && (OF || COMPILE_TEST)
+	help
+	  Say Y here to enable the Broadcom BCM2079x NFC misc driver
+	  (/dev/bcm2079x) for Samsung Galaxy Note 3 (hlte).
+
 menu "Near Field Communication (NFC) devices"
 	depends on NFC
 
