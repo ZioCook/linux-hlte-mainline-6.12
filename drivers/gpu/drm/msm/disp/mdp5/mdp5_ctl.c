@@ -204,9 +204,16 @@ static bool start_signal_needed(struct mdp5_ctl *ctl,
  * executed in order to kick off operation and activate all layers.
  * e.g.: DSI command mode, Writeback
  */
-static void send_start_signal(struct mdp5_ctl *ctl)
+static void send_start_signal(struct mdp5_ctl *ctl,
+			      struct mdp5_pipeline *pipeline,
+			      bool sync_cmd_frame)
 {
 	unsigned long flags;
+
+	if (sync_cmd_frame && pipeline && pipeline->intf &&
+	    pipeline->intf->type == INTF_DSI &&
+	    pipeline->intf->mode == MDP5_INTF_DSI_MODE_COMMAND)
+		msm_cmd_sync_mdp_begin(get_kms(ctl->ctlm)->dev->dev_private);
 
 	spin_lock_irqsave(&ctl->hw_lock, flags);
 	ctl_write(ctl, REG_MDP5_CTL_START(ctl->id), 1);
@@ -236,7 +243,7 @@ int mdp5_ctl_set_encoder_state(struct mdp5_ctl *ctl,
 	DBG("intf_%d: %s", intf->num, enabled ? "on" : "off");
 
 	if (start_signal_needed(ctl, pipeline)) {
-		send_start_signal(ctl);
+		send_start_signal(ctl, pipeline, false);
 	}
 
 	return 0;
@@ -571,7 +578,7 @@ u32 mdp5_ctl_commit(struct mdp5_ctl *ctl,
 	}
 
 	if (start_signal_needed(ctl, pipeline)) {
-		send_start_signal(ctl);
+		send_start_signal(ctl, pipeline, flush_mask != 0);
 	}
 
 	return curr_ctl_flush_mask;

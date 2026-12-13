@@ -25,6 +25,7 @@
 #include <linux/of_device.h>
 #include <linux/sizes.h>
 #include <linux/kthread.h>
+#include <linux/wait.h>
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
@@ -236,7 +237,21 @@ struct msm_drm_private {
 	 * the sw hangcheck mechanism.
 	 */
 	bool disable_err_irq;
+
+	/* Command-mode MDP5 frame kickoff vs DSI command TX serialization */
+	spinlock_t cmd_sync_lock;
+	wait_queue_head_t cmd_sync_wq;
+	unsigned int dsi_cmd_active;
+	bool mdp_cmd_inflight;
+	struct work_struct *first_frame_work;
 };
+
+void msm_cmd_sync_mdp_begin(struct msm_drm_private *priv);
+void msm_cmd_sync_mdp_done(struct msm_drm_private *priv);
+void msm_cmd_sync_abort(struct msm_drm_private *priv);
+void msm_cmd_sync_mdp_wait(struct msm_drm_private *priv);
+void msm_cmd_sync_dsi_begin(struct msm_drm_private *priv);
+void msm_cmd_sync_dsi_end(struct msm_drm_private *priv);
 
 const struct msm_format *mdp_get_format(struct msm_kms *kms, uint32_t format, uint64_t modifier);
 
@@ -260,6 +275,7 @@ bool msm_use_mmu(struct drm_device *dev);
 
 int msm_ioctl_gem_submit(struct drm_device *dev, void *data,
 		struct drm_file *file);
+
 
 #ifdef CONFIG_DEBUG_FS
 unsigned long msm_gem_shrinker_shrink(struct drm_device *dev, unsigned long nr_to_scan);

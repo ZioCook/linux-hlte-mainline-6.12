@@ -94,6 +94,10 @@ struct mipi_dsi_host_ops {
 		      struct mipi_dsi_device *dsi);
 	ssize_t (*transfer)(struct mipi_dsi_host *host,
 			    const struct mipi_dsi_msg *msg);
+	void (*transfer_batch_begin)(struct mipi_dsi_host *host);
+	void (*transfer_batch_end)(struct mipi_dsi_host *host);
+	void (*defer_display_on)(struct mipi_dsi_host *host,
+				 struct work_struct *work);
 };
 
 /**
@@ -107,6 +111,28 @@ struct mipi_dsi_host {
 	const struct mipi_dsi_host_ops *ops;
 	struct list_head list;
 };
+
+static inline void mipi_dsi_host_batch_begin(struct mipi_dsi_host *host)
+{
+	if (host && host->ops && host->ops->transfer_batch_begin)
+		host->ops->transfer_batch_begin(host);
+}
+
+static inline void mipi_dsi_host_batch_end(struct mipi_dsi_host *host)
+{
+	if (host && host->ops && host->ops->transfer_batch_end)
+		host->ops->transfer_batch_end(host);
+}
+
+static inline bool mipi_dsi_host_defer_display_on(struct mipi_dsi_host *host,
+						  struct work_struct *work)
+{
+	if (host && host->ops && host->ops->defer_display_on) {
+		host->ops->defer_display_on(host, work);
+		return true;
+	}
+	return false;
+}
 
 int mipi_dsi_host_register(struct mipi_dsi_host *host);
 void mipi_dsi_host_unregister(struct mipi_dsi_host *host);

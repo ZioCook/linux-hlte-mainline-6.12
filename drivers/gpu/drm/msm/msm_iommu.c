@@ -6,6 +6,9 @@
 
 #include <linux/adreno-smmu-priv.h>
 #include <linux/io-pgtable.h>
+#ifdef CONFIG_ARM_DMA_USE_IOMMU
+#include <asm/dma-iommu.h>
+#endif
 #include "msm_drv.h"
 #include "msm_mmu.h"
 
@@ -427,6 +430,17 @@ struct msm_mmu *msm_iommu_new(struct device *dev, unsigned long quirks)
 	msm_mmu_init(&iommu->base, dev, &funcs, MSM_MMU_IOMMU);
 
 	atomic_set(&iommu->pagetables, 0);
+
+#ifdef CONFIG_ARM_DMA_USE_IOMMU
+	{
+		struct dma_iommu_mapping *mapping = to_dma_iommu_mapping(dev);
+
+		if (mapping) {
+			arm_iommu_detach_device(dev);
+			arm_iommu_release_mapping(mapping);
+		}
+	}
+#endif
 
 	ret = iommu_attach_device(iommu->domain, dev);
 	if (ret) {
