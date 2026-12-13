@@ -4,6 +4,9 @@
  * Copyright (C) 2017 Linaro Ltd.
  */
 #include <linux/init.h>
+#ifdef CONFIG_ARM_DMA_USE_IOMMU
+#include <asm/dma-iommu.h>
+#endif
 #include <linux/interconnect.h>
 #include <linux/io.h>
 #include <linux/ioctl.h>
@@ -297,9 +300,19 @@ static int venus_probe(struct platform_device *pdev)
 
 	core->dev = dev;
 
-	core->base = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(core->base))
-		return PTR_ERR(core->base);
+	/*
+	 * On MSM8974, Venus registers share/overlap the venus_iommu MMIO window;
+	 * use devm_ioremap() directly to avoid -EBUSY on resource request.
+	 */
+	{
+		struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+
+		if (!res)
+			return -EINVAL;
+		core->base = devm_ioremap(dev, res->start, resource_size(res));
+		if (!core->base)
+			return -ENOMEM;
+	}
 
 	core->video_path = devm_of_icc_get(dev, "video-mem");
 	if (IS_ERR(core->video_path))
@@ -328,6 +341,30 @@ static int venus_probe(struct platform_device *pdev)
 		if (ret)
 			return ret;
 	}
+
+#ifdef CONFIG_ARM_DMA_USE_IOMMU
+	if (of_device_is_compatible(dev->of_node, "qcom,msm8974-venus") &&
+	    to_dma_iommu_mapping(dev)) {
+		struct dma_iommu_mapping *old = to_dma_iommu_mapping(dev);
+		struct dma_iommu_mapping *map;
+
+		arm_iommu_detach_device(dev);
+		arm_iommu_release_mapping(old);
+
+		/* MSM8974 Venus non-secure IOVA pool: 0x5dc00000 .. 0xddc00000 */
+		map = arm_iommu_create_mapping(dev, 0x5dc00000, 0x80000000);
+		if (IS_ERR(map)) {
+			ret = PTR_ERR(map);
+			goto err_core_put;
+		}
+
+		ret = arm_iommu_attach_device(dev, map);
+		if (ret) {
+			arm_iommu_release_mapping(map);
+			goto err_core_put;
+		}
+	}
+#endif
 
 	ret = dma_set_mask_and_coherent(dev, core->res->dma_mask);
 	if (ret)
@@ -529,6 +566,35 @@ static const struct dev_pm_ops venus_pm_ops = {
 	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
 				pm_runtime_force_resume)
 	SET_RUNTIME_PM_OPS(venus_runtime_suspend, venus_runtime_resume, NULL)
+};
+
+static const struct freq_tbl msm8974_freq_table[] = {
+	{ 489600, 410000000 },	/* 1920x1088 @ 60 */
+	{ 244800, 200000000 },	/* 1920x1088 @ 30 */
+	{ 108000, 133330000 },	/* 1280x720 @ 30 */
+	{  36000, 100000000 },	/* 640x480 @ 30 */
+};
+
+static const struct reg_val msm8974_reg_preset[] = {
+	{ 0xe0020, 0x05555556 },
+	{ 0xe0024, 0x05555556 },
+	{ 0x80124, 0x00000003 },
+};
+
+static const struct venus_resources msm8974_res = {
+	.freq_tbl = msm8974_freq_table,
+	.freq_tbl_size = ARRAY_SIZE(msm8974_freq_table),
+	.reg_tbl = msm8974_reg_preset,
+	.reg_tbl_size = ARRAY_SIZE(msm8974_reg_preset),
+	.clks = { "core", "iface", "bus", "ocmemnoc" },
+	.clks_num = 4,
+	.max_load = 489600, /* 1080p@60 */
+	.hfi_version = HFI_VERSION_1XX,
+	.vmem_id = VIDC_RESOURCE_NONE,
+	.vmem_size = 0,
+	.vmem_addr = 0,
+	.dma_mask = 0xddc00000 - 1,
+	.fwname = "qcom/venus-1.8/venus.mdt",
 };
 
 static const struct freq_tbl msm8916_freq_table[] = {
@@ -934,6 +1000,7 @@ static const struct venus_resources sc7280_res = {
 };
 
 static const struct of_device_id venus_dt_match[] = {
+	{ .compatible = "qcom,msm8974-venus", .data = &msm8974_res, },
 	{ .compatible = "qcom,msm8916-venus", .data = &msm8916_res, },
 	{ .compatible = "qcom,msm8996-venus", .data = &msm8996_res, },
 	{ .compatible = "qcom,msm8998-venus", .data = &msm8998_res, },

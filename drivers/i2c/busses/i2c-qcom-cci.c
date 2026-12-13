@@ -303,8 +303,7 @@ static int cci_run_queue(struct cci *cci, u8 master, u8 queue)
 
 	if (!wait_for_completion_timeout(&cci->master[master].irq_complete,
 					 CCI_TIMEOUT)) {
-		dev_err(cci->dev, "master %d queue %d timeout\n",
-			master, queue);
+		dev_err(cci->dev, "master %d queue %d timeout\n", master, queue);
 		cci_reset(cci);
 		cci_init(cci);
 		return -ETIMEDOUT;
@@ -492,6 +491,11 @@ static int __maybe_unused cci_resume_runtime(struct device *dev)
 	if (ret)
 		return ret;
 
+	ret = cci_reset(cci);
+	if (ret) {
+		cci_disable_clocks(cci);
+		return ret;
+	}
 	cci_init(cci);
 	return 0;
 }

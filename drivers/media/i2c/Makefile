@@ -157,3 +157,5 @@ obj-$(CONFIG_VIDEO_VP27SMPX) += vp27smpx.o
 obj-$(CONFIG_VIDEO_VPX3220) += vpx3220.o
 obj-$(CONFIG_VIDEO_WM8739) += wm8739.o
 obj-$(CONFIG_VIDEO_WM8775) += wm8775.o
+obj-$(CONFIG_VIDEO_IMX135_HLTE) += imx135_hlte.o
+obj-$(CONFIG_VIDEO_S5K6B2YX_HLTE) += s5k6b2yx_hlte.o
