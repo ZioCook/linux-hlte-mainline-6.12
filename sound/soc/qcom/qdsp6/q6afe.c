@@ -1245,6 +1245,8 @@ void q6afe_slim_port_prepare(struct q6afe_port *port,
 {
 	union afe_port_config *pcfg = &port->port_cfg;
 
+	memset(&pcfg->slim_cfg, 0, sizeof(pcfg->slim_cfg));
+
 	pcfg->slim_cfg.sb_cfg_minor_version = AFE_API_VERSION_SLIMBUS_CONFIG;
 	pcfg->slim_cfg.sample_rate = cfg->sample_rate;
 	pcfg->slim_cfg.bit_width = cfg->bit_width;

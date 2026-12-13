@@ -3,6 +3,7 @@
 
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
@@ -22,7 +23,17 @@ static int apq8096_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 					SNDRV_PCM_HW_PARAM_CHANNELS);
 
 	rate->min = rate->max = 48000;
-	channels->min = channels->max = 2;
+	if (of_device_is_compatible(rtd->card->dev->of_node, "qcom,msm8974-sndcard")) {
+		if (rtd->dai_link->dpcm_playback) {
+			channels->min = 2;
+			channels->max = 2;
+		} else {
+			channels->min = 1;
+			channels->max = 2;
+		}
+	} else {
+		channels->min = channels->max = 2;
+	}
 
 	return 0;
 }
@@ -52,6 +63,7 @@ static int msm_snd_hw_params(struct snd_pcm_substream *substream,
 	else
 		ret = snd_soc_dai_set_channel_map(cpu_dai, tx_ch_cnt, tx_ch,
 						  0, NULL);
+
 	if (ret != 0 && ret != -ENOTSUPP)
 		pr_err("Failed to set cpu chan map, err:%d\n", ret);
 	else if (ret == -ENOTSUPP)
@@ -94,7 +106,13 @@ static void apq8096_add_be_ops(struct snd_soc_card *card)
 	struct snd_soc_dai_link *link;
 	int i;
 
+	bool is_msm8974 = of_device_is_compatible(card->dev->of_node, "qcom,msm8974-sndcard");
+
 	for_each_card_prelinks(card, i, link) {
+		if (is_msm8974) {
+			link->nonatomic = 1;
+			link->ignore_pmdown_time = 1;
+		}
 		if (link->no_pcm == 1) {
 			link->be_hw_params_fixup = apq8096_be_hw_params_fixup;
 			link->init = apq8096_init;
@@ -127,6 +145,7 @@ static int apq8096_platform_probe(struct platform_device *pdev)
 
 static const struct of_device_id msm_snd_apq8096_dt_match[] = {
 	{.compatible = "qcom,apq8096-sndcard"},
+	{.compatible = "qcom,msm8974-sndcard"},
 	{}
 };
 

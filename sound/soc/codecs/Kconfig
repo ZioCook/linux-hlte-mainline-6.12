@@ -283,6 +283,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_TWL6040
 	imply SND_SOC_UDA1334
 	imply SND_SOC_UDA1380
+	imply SND_SOC_WCD9320 if SLIMBUS
 	imply SND_SOC_WCD9335
 	imply SND_SOC_WCD934X
 	imply SND_SOC_WCD937X_SDW
@@ -2120,6 +2121,13 @@ config SND_SOC_UDA1380
 
 config SND_SOC_WCD_CLASSH
 	tristate
+
+config SND_SOC_WCD9320
+	tristate "WCD9320 (Taiko) Codec"
+	depends on SLIMBUS
+	select REGMAP_SLIMBUS
+	help
+	  Qualcomm WCD9320 (Taiko) SLIMbus audio codec driver.
 
 config SND_SOC_WCD9335
 	tristate "WCD9335 Codec"
