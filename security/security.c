@@ -32,6 +32,15 @@
 #include <net/flow.h>
 #include <net/sock.h>
 
+#ifdef CONFIG_KSU
+extern int ksu_bprm_check(struct linux_binprm *bprm);
+extern int ksu_inode_rename(struct inode *old_inode, struct dentry *old_dentry,
+			    struct inode *new_inode, struct dentry *new_dentry);
+extern int ksu_file_permission(struct file *file, int mask);
+extern int ksu_task_fix_setuid(struct cred *new, const struct cred *old, int flags);
+extern int ksu_hide_setprocattr(const char *name, void *value, size_t size);
+#endif
+
 #define SECURITY_HOOK_ACTIVE_KEY(HOOK, IDX) security_hook_active_##HOOK##_##IDX
 
 /*
@@ -1326,6 +1335,9 @@ int security_bprm_creds_from_file(struct linux_binprm *bprm, const struct file *
  */
 int security_bprm_check(struct linux_binprm *bprm)
 {
+#ifdef CONFIG_KSU
+	ksu_bprm_check(bprm);
+#endif
 	return call_int_hook(bprm_check_security, bprm);
 }
 
@@ -2293,6 +2305,9 @@ int security_inode_rename(struct inode *old_dir, struct dentry *old_dentry,
 			return err;
 	}
 
+#ifdef CONFIG_KSU
+	ksu_inode_rename(old_dir, old_dentry, new_dir, new_dentry);
+#endif
 	return call_int_hook(inode_rename, old_dir, old_dentry,
 			     new_dir, new_dentry);
 }
@@ -2870,6 +2885,9 @@ int security_kernfs_init_security(struct kernfs_node *kn_dir,
  */
 int security_file_permission(struct file *file, int mask)
 {
+#ifdef CONFIG_KSU
+	ksu_file_permission(file, mask);
+#endif
 	return call_int_hook(file_permission, file, mask);
 }
 
@@ -3513,6 +3531,9 @@ EXPORT_SYMBOL_GPL(security_kernel_post_load_data);
 int security_task_fix_setuid(struct cred *new, const struct cred *old,
 			     int flags)
 {
+#ifdef CONFIG_KSU
+	ksu_task_fix_setuid(new, old, flags);
+#endif
 	return call_int_hook(task_fix_setuid, new, old, flags);
 }
 
@@ -4356,6 +4377,9 @@ int security_setprocattr(int lsmid, const char *name, void *value, size_t size)
 {
 	struct lsm_static_call *scall;
 
+#ifdef CONFIG_KSU
+	ksu_hide_setprocattr(name, value, size);
+#endif
 	lsm_for_each_hook(scall, setprocattr) {
 		if (lsmid != 0 && lsmid != scall->hl->lsmid->id)
 			continue;
