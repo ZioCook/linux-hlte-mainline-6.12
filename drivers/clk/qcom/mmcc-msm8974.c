@@ -620,6 +620,7 @@ static struct clk_rcg2 cci_clk_src = {
 static const struct freq_tbl ftbl_camss_gp0_1_clk[] = {
 	F(10000, P_XO, 16, 1, 120),
 	F(24000, P_XO, 16, 1, 50),
+	F(26087, P_XO, 16, 3, 138),
 	F(6000000, P_GPLL0, 10, 1, 10),
 	F(12000000, P_GPLL0, 10, 1, 5),
 	F(13000000, P_GPLL0, 4, 13, 150),
@@ -679,6 +680,7 @@ static const struct freq_tbl ftbl_camss_mclk0_3_clk[] = {
 
 static struct clk_rcg2 mclk0_clk_src = {
 	.cmd_rcgr = 0x3360,
+	.mnd_width = 8,
 	.hid_width = 5,
 	.parent_map = mmcc_xo_mmpll0_mmpll1_gpll0_map,
 	.freq_tbl = ftbl_camss_mclk0_3_clk,
@@ -692,6 +694,7 @@ static struct clk_rcg2 mclk0_clk_src = {
 
 static struct clk_rcg2 mclk1_clk_src = {
 	.cmd_rcgr = 0x3390,
+	.mnd_width = 8,
 	.hid_width = 5,
 	.parent_map = mmcc_xo_mmpll0_mmpll1_gpll0_map,
 	.freq_tbl = ftbl_camss_mclk0_3_clk,
@@ -705,6 +708,7 @@ static struct clk_rcg2 mclk1_clk_src = {
 
 static struct clk_rcg2 mclk2_clk_src = {
 	.cmd_rcgr = 0x33c0,
+	.mnd_width = 8,
 	.hid_width = 5,
 	.parent_map = mmcc_xo_mmpll0_mmpll1_gpll0_map,
 	.freq_tbl = ftbl_camss_mclk0_3_clk,
@@ -718,6 +722,7 @@ static struct clk_rcg2 mclk2_clk_src = {
 
 static struct clk_rcg2 mclk3_clk_src = {
 	.cmd_rcgr = 0x33f0,
+	.mnd_width = 8,
 	.hid_width = 5,
 	.parent_map = mmcc_xo_mmpll0_mmpll1_gpll0_map,
 	.freq_tbl = ftbl_camss_mclk0_3_clk,
@@ -2163,11 +2168,11 @@ static struct clk_branch mmss_s0_axi_clk = {
 		.hw.init = &(struct clk_init_data){
 			.name = "mmss_s0_axi_clk",
 			.parent_hws = (const struct clk_hw*[]){
-				&mmss_axi_clk_src.clkr.hw
+				&mmss_mmssnoc_axi_clk.clkr.hw
 			},
 			.num_parents = 1,
 			.ops = &clk_branch2_ops,
-			.flags = CLK_IGNORE_UNUSED,
+			.flags = CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED | CLK_OPS_PARENT_ENABLE,
 		},
 	},
 };

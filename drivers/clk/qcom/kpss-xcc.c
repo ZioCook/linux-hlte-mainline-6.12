@@ -32,13 +32,22 @@ MODULE_DEVICE_TABLE(of, kpss_xcc_match_table);
 static int kpss_xcc_driver_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	struct resource *res;
 	void __iomem *base;
 	struct clk_hw *hw;
 	const char *name;
 
-	base = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(base))
-		return PTR_ERR(base);
+	/*
+	 * On MSM8974, the 0xf9011000 APCS region is shared with qcom-apcs-ipc-mailbox
+	 * (which requests it exclusively), while kpss-xcc only accesses offset 0x18.
+	 * Use devm_ioremap() directly to avoid -EBUSY.
+	 */
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!res)
+		return -EINVAL;
+	base = devm_ioremap(dev, res->start, resource_size(res));
+	if (!base)
+		return -ENOMEM;
 
 	if (device_get_match_data(&pdev->dev)) {
 		if (of_property_read_string_index(dev->of_node,
