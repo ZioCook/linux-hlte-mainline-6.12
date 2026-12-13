@@ -1125,9 +1125,24 @@ static void usb_gadget_state_work(struct work_struct *work)
 {
 	struct usb_gadget *gadget = work_to_gadget(work);
 	struct usb_udc *udc = gadget->udc;
+	enum usb_device_state state;
+	bool teardown;
+	unsigned long flags;
 
-	if (udc)
-		sysfs_notify(&udc->dev.kobj, NULL, "state");
+	if (!udc)
+		return;
+
+	spin_lock_irqsave(&gadget->state_lock, flags);
+	state = gadget->state;
+	teardown = gadget->teardown;
+	spin_unlock_irqrestore(&gadget->state_lock, flags);
+
+	sysfs_notify(&udc->dev.kobj, NULL, "state");
+
+	if (teardown || state == USB_STATE_SUSPENDED)
+		return;
+
+	kobject_uevent(&udc->dev.kobj, KOBJ_CHANGE);
 }
 
 void usb_gadget_set_state(struct usb_gadget *gadget,
@@ -1937,6 +1952,41 @@ static int usb_udc_uevent(const struct device *dev, struct kobj_uevent_env *env)
 	if (ret) {
 		dev_err(dev, "failed to add uevent USB_UDC_DRIVER\n");
 		return ret;
+	}
+
+	if (udc->gadget) {
+		enum usb_device_state state;
+		unsigned long flags;
+		const char *state_str = NULL;
+
+		spin_lock_irqsave(&udc->gadget->state_lock, flags);
+		state = udc->gadget->state;
+		spin_unlock_irqrestore(&udc->gadget->state_lock, flags);
+
+		switch (state) {
+		case USB_STATE_CONFIGURED:
+			state_str = "CONFIGURED";
+			break;
+		case USB_STATE_ATTACHED:
+		case USB_STATE_POWERED:
+		case USB_STATE_RECONNECTING:
+		case USB_STATE_UNAUTHENTICATED:
+		case USB_STATE_DEFAULT:
+		case USB_STATE_ADDRESS:
+			state_str = "CONNECTED";
+			break;
+		case USB_STATE_NOTATTACHED:
+			state_str = "DISCONNECTED";
+			break;
+		case USB_STATE_SUSPENDED:
+		default:
+			break;
+		}
+		if (state_str) {
+			ret = add_uevent_var(env, "USB_STATE=%s", state_str);
+			if (ret)
+				return ret;
+		}
 	}
 
 	return 0;
