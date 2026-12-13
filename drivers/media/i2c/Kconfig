@@ -1642,6 +1642,24 @@ config VIDEO_MAX96717
 	  To compile this driver as a module, choose M here: the
 	  module will be called max96717.
 
+config VIDEO_IMX135_HLTE
+	tristate "Sony IMX135 camera sensor support for Samsung hlte"
+	depends on I2C && VIDEO_DEV && MEDIA_CONTROLLER && VIDEO_V4L2_SUBDEV_API
+	depends on COMMON_CLK && (OF || COMPILE_TEST)
+	select V4L2_FWNODE
+	help
+	  Say Y here to enable the Sony IMX135 13MP rear camera sensor
+	  driver for Samsung Galaxy Note 3 (hlte).
+
+config VIDEO_S5K6B2YX_HLTE
+	tristate "Samsung S5K6B2YX camera sensor support for Samsung hlte"
+	depends on I2C && VIDEO_DEV && MEDIA_CONTROLLER && VIDEO_V4L2_SUBDEV_API
+	depends on COMMON_CLK && (OF || COMPILE_TEST)
+	select V4L2_FWNODE
+	help
+	  Say Y here to enable the Samsung S5K6B2YX 2MP front camera sensor
+	  driver for Samsung Galaxy Note 3 (hlte).
+
 endmenu
 
 endif # VIDEO_DEV
