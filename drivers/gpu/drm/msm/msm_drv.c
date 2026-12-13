@@ -209,6 +209,134 @@ static void msm_deinit_vram(struct drm_device *ddev)
 			attrs);
 }
 
+/*
+ * MSM8974 DSI 6G v1.1 lacks BLOCK_DMA_WITHIN_FRAME, and command-mode MDP5
+ * frame triggers arm against panel TE before REG_DSI_STATUS0 shows busy.
+ * Serialize MDP5 frame kickoffs against DSI command bursts so gamma/brightness
+ * DCS packets never interleave with active RAMWR pixel streams.
+ */
+void msm_cmd_sync_mdp_begin(struct msm_drm_private *priv)
+{
+	unsigned long deadline = jiffies + msecs_to_jiffies(100);
+	unsigned long flags;
+
+	if (!priv)
+		return;
+
+	spin_lock_irqsave(&priv->cmd_sync_lock, flags);
+	while (READ_ONCE(priv->dsi_cmd_active) > 0 &&
+	       time_before(jiffies, deadline)) {
+		unsigned long rem = deadline - jiffies;
+
+		spin_unlock_irqrestore(&priv->cmd_sync_lock, flags);
+		wait_event_timeout(priv->cmd_sync_wq,
+				   READ_ONCE(priv->dsi_cmd_active) == 0, rem);
+		spin_lock_irqsave(&priv->cmd_sync_lock, flags);
+	}
+	if (READ_ONCE(priv->dsi_cmd_active) > 0)
+		pr_warn_ratelimited("msm_cmd_sync: timeout waiting for DSI cmd completion\n");
+	WRITE_ONCE(priv->mdp_cmd_inflight, true);
+	spin_unlock_irqrestore(&priv->cmd_sync_lock, flags);
+}
+
+void msm_cmd_sync_mdp_done(struct msm_drm_private *priv)
+{
+	unsigned long flags;
+	bool was_inflight;
+
+	if (!priv)
+		return;
+
+	spin_lock_irqsave(&priv->cmd_sync_lock, flags);
+	was_inflight = priv->mdp_cmd_inflight;
+	if (was_inflight)
+		WRITE_ONCE(priv->mdp_cmd_inflight, false);
+	spin_unlock_irqrestore(&priv->cmd_sync_lock, flags);
+
+	if (was_inflight)
+		wake_up_all(&priv->cmd_sync_wq);
+
+	{
+		struct work_struct *ff = xchg(&priv->first_frame_work, NULL);
+		if (ff)
+			schedule_work(ff);
+	}
+}
+
+void msm_cmd_sync_abort(struct msm_drm_private *priv)
+{
+	unsigned long flags;
+	bool was_inflight;
+
+	if (!priv)
+		return;
+
+	xchg(&priv->first_frame_work, NULL);
+	spin_lock_irqsave(&priv->cmd_sync_lock, flags);
+	was_inflight = priv->mdp_cmd_inflight;
+	WRITE_ONCE(priv->mdp_cmd_inflight, false);
+	spin_unlock_irqrestore(&priv->cmd_sync_lock, flags);
+
+	if (was_inflight)
+		wake_up_all(&priv->cmd_sync_wq);
+}
+
+void msm_cmd_sync_mdp_wait(struct msm_drm_private *priv)
+{
+	if (!priv || !READ_ONCE(priv->mdp_cmd_inflight))
+		return;
+
+	wait_event_timeout(priv->cmd_sync_wq,
+			   !READ_ONCE(priv->mdp_cmd_inflight),
+			   msecs_to_jiffies(10));
+}
+
+void msm_cmd_sync_dsi_begin(struct msm_drm_private *priv)
+{
+	unsigned long deadline = jiffies + msecs_to_jiffies(45);
+	unsigned long flags;
+
+	if (!priv)
+		return;
+
+	spin_lock_irqsave(&priv->cmd_sync_lock, flags);
+	priv->dsi_cmd_active++;
+	while (READ_ONCE(priv->mdp_cmd_inflight)) {
+		unsigned long rem;
+
+		if (!time_before(jiffies, deadline)) {
+			pr_warn_ratelimited("msm_cmd_sync: timeout waiting for MDP5 frame done\n");
+			WRITE_ONCE(priv->mdp_cmd_inflight, false);
+			break;
+		}
+		rem = deadline - jiffies;
+		spin_unlock_irqrestore(&priv->cmd_sync_lock, flags);
+		wait_event_timeout(priv->cmd_sync_wq,
+				   !READ_ONCE(priv->mdp_cmd_inflight), rem);
+		spin_lock_irqsave(&priv->cmd_sync_lock, flags);
+	}
+	spin_unlock_irqrestore(&priv->cmd_sync_lock, flags);
+}
+
+void msm_cmd_sync_dsi_end(struct msm_drm_private *priv)
+{
+	unsigned long flags;
+	bool idle;
+
+	if (!priv)
+		return;
+
+	spin_lock_irqsave(&priv->cmd_sync_lock, flags);
+	if (WARN_ON_ONCE(priv->dsi_cmd_active == 0))
+		idle = true;
+	else
+		idle = (--priv->dsi_cmd_active == 0);
+	spin_unlock_irqrestore(&priv->cmd_sync_lock, flags);
+
+	if (idle)
+		wake_up_all(&priv->cmd_sync_wq);
+}
+
 static int msm_drm_init(struct device *dev, const struct drm_driver *drv)
 {
 	struct msm_drm_private *priv = dev_get_drvdata(dev);
@@ -234,6 +362,8 @@ static int msm_drm_init(struct device *dev, const struct drm_driver *drv)
 
 	INIT_LIST_HEAD(&priv->objects);
 	mutex_init(&priv->obj_lock);
+	spin_lock_init(&priv->cmd_sync_lock);
+	init_waitqueue_head(&priv->cmd_sync_wq);
 
 	/*
 	 * Initialize the LRUs:

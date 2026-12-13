@@ -654,16 +654,19 @@ static void retire_submit(struct msm_gpu *gpu, struct msm_ringbuffer *ring,
 
 	stats = &ring->memptrs->stats[index];
 	/* Convert 19.2Mhz alwayson ticks to nanoseconds for elapsed time */
-	elapsed = (stats->alwayson_end - stats->alwayson_start) * 10000;
-	do_div(elapsed, 192);
+	if (stats->alwayson_end > stats->alwayson_start) {
+		elapsed = (stats->alwayson_end - stats->alwayson_start) * 10000;
+		do_div(elapsed, 192);
+	} else {
+		elapsed = 0;
+	}
 
-	cycles = stats->cpcycles_end - stats->cpcycles_start;
+	cycles = (stats->cpcycles_end > stats->cpcycles_start) ?
+		(stats->cpcycles_end - stats->cpcycles_start) : 0;
 
 	/* Calculate the clock frequency from the number of CP cycles */
-	if (elapsed) {
-		clock = cycles * 1000;
-		do_div(clock, elapsed);
-	}
+	if (elapsed)
+		clock = div64_u64((u64)cycles * 1000, elapsed);
 
 	submit->queue->ctx->elapsed_ns += elapsed;
 	submit->queue->ctx->cycles     += cycles;

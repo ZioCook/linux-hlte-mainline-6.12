@@ -85,7 +85,7 @@ static int dsi_get_version(const void __iomem *base, u32 *major, u32 *minor)
 	}
 }
 
-#define DSI_ERR_STATE_ACK			0x0000
+#define DSI_ERR_STATE_ACK			0x0040
 #define DSI_ERR_STATE_TIMEOUT			0x0001
 #define DSI_ERR_STATE_DLN0_PHY			0x0002
 #define DSI_ERR_STATE_FIFO			0x0004
@@ -135,6 +135,11 @@ struct msm_dsi_host {
 	struct completion video_comp;
 	struct mutex dev_mutex;
 	struct mutex cmd_mutex;
+	struct mutex batch_mutex;
+	struct task_struct *batch_owner;
+	struct msm_drm_private *batch_priv;
+	bool batch_xfer_prepared;
+	u16 batch_msg_flags;
 	spinlock_t intr_lock; /* Protect interrupt ctrl register */
 
 	u32 err_work_state;
@@ -690,13 +695,20 @@ int dsi_calc_clk_rate_v2(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 	return 0;
 }
 
+#define DSI_IRQ_MASK_ALL (DSI_IRQ_MASK_CMD_DMA_DONE | \
+			  DSI_IRQ_MASK_CMD_MDP_DONE | \
+			  DSI_IRQ_MASK_VIDEO_DONE | \
+			  DSI_IRQ_MASK_BTA_DONE | \
+			  DSI_IRQ_MASK_ERROR)
+
 static void dsi_intr_ctrl(struct msm_dsi_host *msm_host, u32 mask, int enable)
 {
 	u32 intr;
 	unsigned long flags;
 
 	spin_lock_irqsave(&msm_host->intr_lock, flags);
-	intr = dsi_read(msm_host, REG_DSI_INTR_CTRL);
+	/* Mask out W1C status bits so toggling an enable mask never clears pending IRQs */
+	intr = dsi_read(msm_host, REG_DSI_INTR_CTRL) & DSI_IRQ_MASK_ALL;
 
 	if (enable)
 		intr |= mask;
@@ -1170,8 +1182,20 @@ static void dsi_wait4video_eng_busy(struct msm_dsi_host *msm_host)
 {
 	u32 data;
 
-	if (!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO))
+	if (!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO)) {
+		if (msm_host->power_on && msm_host->enabled) {
+			unsigned long timeout = jiffies + msecs_to_jiffies(20);
+
+			do {
+				data = dsi_read(msm_host, REG_DSI_STATUS0);
+				if (!(data & (DSI_STATUS0_CMD_MODE_MDP_BUSY |
+					      DSI_STATUS0_CMD_MODE_DMA_BUSY)))
+					break;
+				usleep_range(50, 100);
+			} while (time_before(jiffies, timeout));
+		}
 		return;
+	}
 
 	data = dsi_read(msm_host, REG_DSI_STATUS0);
 
@@ -1574,14 +1598,29 @@ static void dsi_dln0_phy_err(struct msm_dsi_host *msm_host)
 	}
 }
 
+#define DSI_FIFO_STATUS_ERR_MASK \
+	(DSI_FIFO_STATUS_VIDEO_MDP_FIFO_OVERFLOW | \
+	 DSI_FIFO_STATUS_VIDEO_MDP_FIFO_UNDERFLOW | \
+	 DSI_FIFO_STATUS_CMD_MDP_FIFO_UNDERFLOW | \
+	 DSI_FIFO_STATUS_CMD_DMA_FIFO_UNDERFLOW | \
+	 DSI_FIFO_STATUS_DLN0_LP_FIFO_OVERFLOW | \
+	 DSI_FIFO_STATUS_DLN0_HS_FIFO_OVERFLOW | \
+	 DSI_FIFO_STATUS_DLN0_HS_FIFO_UNDERFLOW | \
+	 DSI_FIFO_STATUS_DLN1_HS_FIFO_OVERFLOW | \
+	 DSI_FIFO_STATUS_DLN1_HS_FIFO_UNDERFLOW | \
+	 DSI_FIFO_STATUS_DLN2_HS_FIFO_OVERFLOW | \
+	 DSI_FIFO_STATUS_DLN2_HS_FIFO_UNDERFLOW | \
+	 DSI_FIFO_STATUS_DLN3_HS_FIFO_OVERFLOW | \
+	 DSI_FIFO_STATUS_DLN3_HS_FIFO_UNDERFLOW)
+
 static void dsi_fifo_status(struct msm_dsi_host *msm_host)
 {
 	u32 status;
 
 	status = dsi_read(msm_host, REG_DSI_FIFO_STATUS);
 
-	/* fifo underflow, overflow */
-	if (status) {
+	/* Ignore idle FIFO_EMPTY and DMA watermark bits when checking errors */
+	if (status & DSI_FIFO_STATUS_ERR_MASK) {
 		dsi_write(msm_host, REG_DSI_FIFO_STATUS, status);
 		msm_host->err_work_state |= DSI_ERR_STATE_FIFO;
 		if (status & DSI_FIFO_STATUS_CMD_MDP_FIFO_UNDERFLOW)
@@ -1655,6 +1694,9 @@ static irqreturn_t dsi_host_irq(int irq, void *ptr)
 	if (isr & DSI_IRQ_CMD_DMA_DONE)
 		complete(&msm_host->dma_comp);
 
+	if ((isr & DSI_IRQ_CMD_MDP_DONE) && msm_host->dev)
+		msm_cmd_sync_mdp_done(msm_host->dev->dev_private);
+
 	return IRQ_HANDLED;
 }
 
@@ -1695,26 +1737,121 @@ static int dsi_host_detach(struct mipi_dsi_host *host,
 	return 0;
 }
 
+static void dsi_host_batch_restore_locked(struct msm_dsi_host *msm_host)
+{
+	if (msm_host->batch_xfer_prepared) {
+		struct mipi_dsi_msg dummy = {
+			.flags = msm_host->batch_msg_flags,
+		};
+
+		msm_dsi_host_xfer_restore(&msm_host->base, &dummy);
+		msm_host->batch_xfer_prepared = false;
+	}
+}
+
+static void dsi_host_transfer_batch_begin(struct mipi_dsi_host *host)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	struct msm_drm_private *priv;
+
+	mutex_lock(&msm_host->batch_mutex);
+	mutex_lock(&msm_host->cmd_mutex);
+	priv = (msm_host->dev && msm_host->enabled &&
+		!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO)) ?
+	       msm_host->dev->dev_private : NULL;
+	msm_host->batch_priv = priv;
+	msm_host->batch_xfer_prepared = false;
+	WRITE_ONCE(msm_host->batch_owner, current);
+	if (priv)
+		msm_cmd_sync_dsi_begin(priv);
+}
+
+static void dsi_host_transfer_batch_end(struct mipi_dsi_host *host)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	struct msm_drm_private *priv = msm_host->batch_priv;
+
+	dsi_host_batch_restore_locked(msm_host);
+	WRITE_ONCE(msm_host->batch_owner, NULL);
+	msm_host->batch_priv = NULL;
+	if (priv)
+		msm_cmd_sync_dsi_end(priv);
+	mutex_unlock(&msm_host->cmd_mutex);
+	mutex_unlock(&msm_host->batch_mutex);
+}
+
 static ssize_t dsi_host_transfer(struct mipi_dsi_host *host,
 					const struct mipi_dsi_msg *msg)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	struct msm_drm_private *priv;
+	bool in_batch, is_read, sync;
 	int ret;
 
 	if (!msg || !msm_host->power_on)
 		return -EINVAL;
 
+	in_batch = (READ_ONCE(msm_host->batch_owner) == current);
+	is_read = (msg->rx_buf && msg->rx_len);
+
+	if (in_batch && !is_read && msg->tx_buf && msg->tx_len) {
+		u16 lpm_flag = msg->flags & MIPI_DSI_MSG_USE_LPM;
+
+		if (msm_host->batch_xfer_prepared &&
+		    msm_host->batch_msg_flags != lpm_flag)
+			dsi_host_batch_restore_locked(msm_host);
+
+		if (!msm_host->batch_xfer_prepared) {
+			ret = msm_dsi_host_xfer_prepare(host, msg);
+			if (ret)
+				return ret;
+			msm_host->batch_xfer_prepared = true;
+			msm_host->batch_msg_flags = lpm_flag;
+		}
+
+		return msm_dsi_host_cmd_tx(host, msg);
+	}
+
+	if (in_batch) {
+		dsi_host_batch_restore_locked(msm_host);
+		return msm_dsi_manager_cmd_xfer(msm_host->id, msg);
+	}
+
+	priv = msm_host->dev ? msm_host->dev->dev_private : NULL;
+	sync = priv && msm_host->enabled &&
+	       !(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO);
+
 	mutex_lock(&msm_host->cmd_mutex);
+	if (sync)
+		msm_cmd_sync_dsi_begin(priv);
 	ret = msm_dsi_manager_cmd_xfer(msm_host->id, msg);
+	if (sync)
+		msm_cmd_sync_dsi_end(priv);
 	mutex_unlock(&msm_host->cmd_mutex);
 
 	return ret;
+}
+
+static void dsi_host_defer_display_on(struct mipi_dsi_host *host,
+				      struct work_struct *work)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	struct msm_drm_private *priv;
+
+	if (!msm_host || !msm_host->dev || !msm_host->dev->dev_private)
+		return;
+
+	priv = msm_host->dev->dev_private;
+	xchg(&priv->first_frame_work, work);
 }
 
 static const struct mipi_dsi_host_ops dsi_host_ops = {
 	.attach = dsi_host_attach,
 	.detach = dsi_host_detach,
 	.transfer = dsi_host_transfer,
+	.transfer_batch_begin = dsi_host_transfer_batch_begin,
+	.transfer_batch_end = dsi_host_transfer_batch_end,
+	.defer_display_on = dsi_host_defer_display_on,
 };
 
 /*
@@ -2008,6 +2145,7 @@ int msm_dsi_host_init(struct msm_dsi *msm_dsi)
 	init_completion(&msm_host->video_comp);
 	mutex_init(&msm_host->dev_mutex);
 	mutex_init(&msm_host->cmd_mutex);
+	mutex_init(&msm_host->batch_mutex);
 	spin_lock_init(&msm_host->intr_lock);
 
 	/* setup workqueue */
@@ -2387,6 +2525,10 @@ int msm_dsi_host_disable(struct mipi_dsi_host *host)
 	msm_host->enabled = false;
 	dsi_op_mode_config(msm_host,
 		!!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO), false);
+
+	/* Abort any pending first-frame work and release DSI command waiters */
+	if (msm_host->dev)
+		msm_cmd_sync_abort(msm_host->dev->dev_private);
 
 	/* Since we have disabled INTF, the video engine won't stop so that
 	 * the cmd engine will be blocked.

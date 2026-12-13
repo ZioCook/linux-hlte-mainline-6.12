@@ -10,7 +10,9 @@
 #include <linux/interconnect.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/kernel.h>
+#include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
 #include <linux/slab.h>
 #include <linux/soc/qcom/mdt_loader.h>
@@ -1089,22 +1091,47 @@ int adreno_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 	gpu->allow_relocs = config->info->family < ADRENO_6XX_GEN1;
 	gpu->pdev = pdev;
 
-	/* Only handle the core clock when GMU is not in use (or is absent). */
-	if (adreno_has_gmu_wrapper(adreno_gpu) ||
-	    adreno_gpu->info->family < ADRENO_6XX_GEN1) {
-		/*
-		 * This can only be done before devm_pm_opp_of_add_table(), or
-		 * dev_pm_opp_set_config() will WARN_ON()
-		 */
-		if (IS_ERR(devm_clk_get(dev, "core"))) {
+	/* Attach multi-PD (oxilicx + gfx) and bind gfx rail to required-opps */
+	{
+		struct device *req_devs[2] = { NULL, NULL };
+
+		if (!dev->pm_domain &&
+		    of_property_match_string(dev->of_node, "power-domain-names", "oxilicx") >= 0 &&
+		    of_property_match_string(dev->of_node, "power-domain-names", "gfx") >= 0) {
+			static const char * const pd_names[] = { "oxilicx", "gfx" };
+			struct dev_pm_domain_attach_data pd_data = {
+				.pd_names = pd_names,
+				.num_pd_names = ARRAY_SIZE(pd_names),
+				.pd_flags = PD_FLAG_DEV_LINK_ON,
+			};
+			struct dev_pm_domain_list *pds = NULL;
+
+			ret = devm_pm_domain_attach_list(dev, &pd_data, &pds);
+			if (ret < 0)
+				return ret;
+			if (ret >= 2)
+				req_devs[0] = pds->pd_devs[1];
+		}
+
+		/* Only handle the core clock when GMU is not in use (or is absent). */
+		if (adreno_has_gmu_wrapper(adreno_gpu) ||
+		    adreno_gpu->info->family < ADRENO_6XX_GEN1) {
+			const char *clk_names[2] = { NULL, NULL };
+			struct dev_pm_opp_config opp_cfg = {
+				.clk_names = clk_names,
+				.required_devs = req_devs[0] ? req_devs : NULL,
+			};
+
 			/*
-			 * If "core" is absent, go for the legacy clock name.
-			 * If we got this far in probing, it's a given one of
-			 * them exists.
+			 * This can only be done before devm_pm_opp_of_add_table(), or
+			 * dev_pm_opp_set_config() will WARN_ON()
 			 */
-			devm_pm_opp_set_clkname(dev, "core_clk");
-		} else
-			devm_pm_opp_set_clkname(dev, "core");
+			clk_names[0] = of_property_match_string(dev->of_node, "clock-names", "core") >= 0
+				? "core" : "core_clk";
+			ret = devm_pm_opp_set_config(dev, &opp_cfg);
+			if (ret)
+				return ret;
+		}
 	}
 
 	if (adreno_read_speedbin(dev, &speedbin) || !speedbin)
