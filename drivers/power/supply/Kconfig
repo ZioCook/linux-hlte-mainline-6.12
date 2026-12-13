@@ -573,6 +573,14 @@ config CHARGER_MAX77693
 	help
 	  Say Y to enable support for the Maxim MAX77693 battery charger.
 
+config CHARGER_MAX77803_HLTE
+	tristate "Maxim MAX77803 Charger and MUIC driver for Samsung hlte"
+	depends on I2C && EXTCON
+	select REGMAP_I2C
+	help
+	  Say Y to enable support for the Maxim MAX77803 PMIC, battery charger,
+	  and MUIC extcon controller on Samsung Galaxy Note 3 (hlte).
+
 config CHARGER_MAX77976
 	tristate "Maxim MAX77976 battery charger driver"
 	depends on I2C

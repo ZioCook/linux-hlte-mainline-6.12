@@ -959,6 +959,14 @@ config LEDS_ACER_A500
 	  This option enables support for the Power Button LED of
 	  Acer Iconia Tab A500.
 
+config LEDS_MAX77803_HAPTIC_HLTE
+	tristate "MAX77803 Haptic Vibrator support for Samsung hlte"
+	depends on LEDS_CLASS && I2C && COMMON_CLK
+	depends on CHARGER_MAX77803_HLTE || !CHARGER_MAX77803_HLTE
+	help
+	  Say Y here to enable the MAX77803 LRA haptic vibrator driver
+	  for Samsung Galaxy Note 3 (hlte).
+
 source "drivers/leds/blink/Kconfig"
 
 comment "Flash and Torch LED drivers"

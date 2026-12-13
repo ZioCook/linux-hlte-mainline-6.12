@@ -773,26 +773,33 @@ static int iio_compute_scan_bytes(struct iio_dev *indio_dev,
 
 	/* How much space will the demuxed element take? */
 	for_each_set_bit(i, mask, iio_get_masklength(indio_dev)) {
+		unsigned int align;
+
 		length = iio_storage_bytes_for_si(indio_dev, i);
 		if (length < 0)
 			return length;
 
-		bytes = ALIGN(bytes, length);
+		align = is_power_of_2(length) ? length : 1;
+		bytes = ALIGN(bytes, align);
 		bytes += length;
-		largest = max(largest, length);
+		largest = max_t(int, largest, align);
 	}
 
 	if (timestamp) {
+		unsigned int align;
+
 		length = iio_storage_bytes_for_timestamp(indio_dev);
 		if (length < 0)
 			return length;
 
-		bytes = ALIGN(bytes, length);
+		align = is_power_of_2(length) ? length : 1;
+		bytes = ALIGN(bytes, align);
 		bytes += length;
-		largest = max(largest, length);
+		largest = max_t(int, largest, align);
 	}
 
-	bytes = ALIGN(bytes, largest);
+	if (largest)
+		bytes = ALIGN(bytes, largest);
 	return bytes;
 }
 
