@@ -21,7 +21,7 @@ jobs:
 
     steps:
       - name: Checkout kernel source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
@@ -111,11 +111,21 @@ jobs:
           echo "variant=${VARIANT}" >> "$GITHUB_OUTPUT"
           echo "Building Linux ${KVER} (${VARIANT})..."
 
+      - name: Fetch upstream Adreno A330 GPU firmware (linux-firmware)
+        run: |
+          mkdir -p /tmp/fw/qcom
+          curl -fsSL https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/a330_pfp.fw             -o /tmp/fw/qcom/a330_pfp.fw
+          curl -fsSL https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/a330_pm4.fw             -o /tmp/fw/qcom/a330_pm4.fw
+          sha256sum -c << 'EOF'
+          e4ee76b287961f56e6a606ed5baf7127d9fd9a0d421b516af32fa655f1fdb5de  /tmp/fw/qcom/a330_pfp.fw
+          2057bff39ad2ab0b4d4ad755c52bf9d0c139293aa823bde992094ce27304b000  /tmp/fw/qcom/a330_pm4.fw
+          EOF
+
       - name: Configure and build zImage + DTB
         run: |
           mkdir -p out
           make O=out ARCH=arm LLVM=1 LLVM_IAS=1 hlte_mainline_defconfig
-          ./scripts/config --file out/.config --set-str INITRAMFS_SOURCE "/tmp/trampoline_initramfs"
+          ./scripts/config --file out/.config             --set-str INITRAMFS_SOURCE "/tmp/trampoline_initramfs"             --set-str EXTRA_FIRMWARE "qcom/a330_pm4.fw qcom/a330_pfp.fw"             --set-str EXTRA_FIRMWARE_DIR "/tmp/fw"
           make O=out ARCH=arm LLVM=1 LLVM_IAS=1 olddefconfig
 
           # Verify DTB with W=1
@@ -213,7 +223,7 @@ jobs:
           ls -lh dist/
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: hlte-${{ steps.meta.outputs.kver }}-${{ steps.meta.outputs.variant }}
           path: dist/*
