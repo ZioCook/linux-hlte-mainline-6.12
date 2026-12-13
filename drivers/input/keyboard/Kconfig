@@ -700,6 +700,7 @@ config KEYBOARD_TC3589X
 config KEYBOARD_TM2_TOUCHKEY
 	tristate "TM2 touchkey support"
 	depends on I2C
+	depends on DRM || !DRM
 	depends on LEDS_CLASS
 	help
 	  Say Y here to enable device driver for tm2-touchkey with

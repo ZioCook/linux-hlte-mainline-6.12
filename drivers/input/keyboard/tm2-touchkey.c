@@ -16,11 +16,17 @@
 #include <linux/input.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
+#include <linux/jiffies.h>
 #include <linux/leds.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/pm.h>
 #include <linux/regulator/consumer.h>
+#include <drm/drm_panel.h>
+#include <linux/sec_class_hlte.h>
+#include <linux/sysfs.h>
+#include <linux/workqueue.h>
 
 #define TM2_TOUCHKEY_DEV_NAME		"tm2-touchkey"
 
@@ -32,6 +38,7 @@
 #define TM2_TOUCHKEY_BIT_KEYCODE	GENMASK(2, 0)
 #define TM2_TOUCHKEY_LED_VOLTAGE_MIN	2500000
 #define TM2_TOUCHKEY_LED_VOLTAGE_MAX	3300000
+#define TM2_TOUCHKEY_MAX_TIMEOUT_SEC	3600
 
 struct touchkey_variant {
 	u8 keycode_reg;
@@ -49,9 +56,19 @@ struct tm2_touchkey_data {
 	struct regulator *vdd;
 	struct regulator_bulk_data regulators[3];
 	const struct touchkey_variant *variant;
+	struct mutex led_lock;
+	struct delayed_work led_off_work;
+	unsigned int timeout_sec;
+	struct class *sec_class;
+	struct device *sec_dev;
 	u32 keycodes[4];
 	int num_keycodes;
+	struct drm_panel_follower panel_follower;
+	struct mutex pm_lock;
+	bool suspended;
 };
+
+static const struct drm_panel_follower_funcs tm2_touchkey_panel_follower_funcs;
 
 static const struct touchkey_variant tm2_touchkey_variant = {
 	.keycode_reg = 0x03,
@@ -87,8 +104,10 @@ static int tm2_touchkey_led_brightness_set(struct led_classdev *led_dev,
 {
 	struct tm2_touchkey_data *touchkey =
 		container_of(led_dev, struct tm2_touchkey_data, led_dev);
+	unsigned int secs = READ_ONCE(touchkey->timeout_sec);
 	u32 volt;
 	u8 data;
+	int ret;
 
 	if (brightness == LED_OFF) {
 		volt = TM2_TOUCHKEY_LED_VOLTAGE_MIN;
@@ -98,13 +117,153 @@ static int tm2_touchkey_led_brightness_set(struct led_classdev *led_dev,
 		data = touchkey->variant->cmd_led_on;
 	}
 
+	mutex_lock(&touchkey->led_lock);
+
+	if (touchkey->suspended) {
+		cancel_delayed_work(&touchkey->led_off_work);
+		mutex_unlock(&touchkey->led_lock);
+		return 0;
+	}
+
 	if (!touchkey->variant->fixed_regulator)
 		regulator_set_voltage(touchkey->vdd, volt, volt);
 
-	return touchkey->variant->no_reg ?
+	ret = touchkey->variant->no_reg ?
 		i2c_smbus_write_byte(touchkey->client, data) :
 		i2c_smbus_write_byte_data(touchkey->client,
 					  touchkey->variant->base_reg, data);
+
+	if (!ret && brightness != LED_OFF && secs > 0)
+		mod_delayed_work(system_wq, &touchkey->led_off_work, secs * HZ);
+	else
+		cancel_delayed_work(&touchkey->led_off_work);
+
+	mutex_unlock(&touchkey->led_lock);
+
+	return ret;
+}
+
+static int tm2_touchkey_set_led_sync(struct tm2_touchkey_data *touchkey,
+				     enum led_brightness brightness)
+{
+	int ret;
+
+	mutex_lock(&touchkey->led_dev.led_access);
+	if (led_sysfs_is_disabled(&touchkey->led_dev))
+		ret = -EBUSY;
+	else
+		ret = led_set_brightness_sync(&touchkey->led_dev, brightness);
+	mutex_unlock(&touchkey->led_dev.led_access);
+
+	return ret;
+}
+
+static void tm2_touchkey_led_off_work(struct work_struct *work)
+{
+	struct tm2_touchkey_data *touchkey =
+		container_of(work, struct tm2_touchkey_data, led_off_work.work);
+
+	tm2_touchkey_set_led_sync(touchkey, LED_OFF);
+}
+
+static ssize_t brightness_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct tm2_touchkey_data *touchkey = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n",
+			  touchkey->led_dev.brightness ? 1 : 0);
+}
+
+static ssize_t brightness_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t size)
+{
+	struct tm2_touchkey_data *touchkey = dev_get_drvdata(dev);
+	unsigned long val;
+	int ret;
+
+	ret = kstrtoul(buf, 0, &val);
+	if (ret)
+		return ret;
+
+	ret = tm2_touchkey_set_led_sync(touchkey, val ? LED_ON : LED_OFF);
+	if (ret)
+		return ret;
+
+	return size;
+}
+static DEVICE_ATTR(brightness, 0664, brightness_show, brightness_store);
+
+static ssize_t max_brightness_show(struct device *dev,
+				   struct device_attribute *attr, char *buf)
+{
+	struct tm2_touchkey_data *touchkey = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", touchkey->led_dev.max_brightness);
+}
+static DEVICE_ATTR_RO(max_brightness);
+
+static ssize_t timeout_show(struct device *dev,
+			    struct device_attribute *attr, char *buf)
+{
+	struct tm2_touchkey_data *touchkey = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(touchkey->timeout_sec));
+}
+
+static ssize_t timeout_store(struct device *dev,
+			     struct device_attribute *attr,
+			     const char *buf, size_t size)
+{
+	struct tm2_touchkey_data *touchkey = dev_get_drvdata(dev);
+	unsigned int secs;
+	int ret;
+
+	ret = kstrtouint(buf, 0, &secs);
+	if (ret)
+		return ret;
+	if (secs > TM2_TOUCHKEY_MAX_TIMEOUT_SEC)
+		return -EINVAL;
+
+	WRITE_ONCE(touchkey->timeout_sec, secs);
+
+	if (secs == 0) {
+		cancel_delayed_work_sync(&touchkey->led_off_work);
+	} else {
+		mutex_lock(&touchkey->led_lock);
+		if (!touchkey->suspended && touchkey->led_dev.brightness != LED_OFF)
+			mod_delayed_work(system_wq, &touchkey->led_off_work,
+					 secs * HZ);
+		mutex_unlock(&touchkey->led_lock);
+	}
+
+	return size;
+}
+static DEVICE_ATTR(timeout, 0664, timeout_show, timeout_store);
+
+static struct attribute *tm2_sec_attrs[] = {
+	&dev_attr_brightness.attr,
+	&dev_attr_max_brightness.attr,
+	&dev_attr_timeout.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(tm2_sec);
+
+static void tm2_touchkey_cancel_work(void *data)
+{
+	struct tm2_touchkey_data *touchkey = data;
+
+	cancel_delayed_work_sync(&touchkey->led_off_work);
+}
+
+static void tm2_touchkey_sec_cleanup(void *data)
+{
+	struct tm2_touchkey_data *touchkey = data;
+
+	if (!IS_ERR_OR_NULL(touchkey->sec_dev))
+		device_unregister(touchkey->sec_dev);
+	touchkey->sec_class = NULL;
 }
 
 static int tm2_touchkey_power_enable(struct tm2_touchkey_data *touchkey)
@@ -164,6 +323,8 @@ static irqreturn_t tm2_touchkey_irq_handler(int irq, void *devid)
 	} else {
 		input_report_key(touchkey->input_dev,
 				 touchkey->keycodes[index], 1);
+		if (READ_ONCE(touchkey->timeout_sec) > 0)
+			tm2_touchkey_set_led_sync(touchkey, LED_ON);
 	}
 
 	input_sync(touchkey->input_dev);
@@ -199,6 +360,14 @@ static int tm2_touchkey_probe(struct i2c_client *client)
 
 	touchkey->client = client;
 	i2c_set_clientdata(client, touchkey);
+	mutex_init(&touchkey->led_lock);
+	mutex_init(&touchkey->pm_lock);
+	touchkey->suspended = false;
+	INIT_DELAYED_WORK(&touchkey->led_off_work, tm2_touchkey_led_off_work);
+	error = devm_add_action_or_reset(&client->dev,
+					 tm2_touchkey_cancel_work, touchkey);
+	if (error)
+		return error;
 
 	touchkey->variant = of_device_get_match_data(&client->dev);
 
@@ -278,7 +447,7 @@ static int tm2_touchkey_probe(struct i2c_client *client)
 
 	/* led device */
 	touchkey->led_dev.name = TM2_TOUCHKEY_DEV_NAME;
-	touchkey->led_dev.brightness = LED_ON;
+	touchkey->led_dev.brightness = LED_OFF;
 	touchkey->led_dev.max_brightness = LED_ON;
 	touchkey->led_dev.brightness_set_blocking =
 					tm2_touchkey_led_brightness_set;
@@ -290,8 +459,91 @@ static int tm2_touchkey_probe(struct i2c_client *client)
 		return error;
 	}
 
-	if (touchkey->variant->fixed_regulator)
+	if (touchkey->variant->fixed_regulator) {
+		touchkey->led_dev.brightness = LED_ON;
 		tm2_touchkey_led_brightness_set(&touchkey->led_dev, LED_ON);
+	} else {
+		tm2_touchkey_led_brightness_set(&touchkey->led_dev, LED_OFF);
+	}
+
+	/* Samsung Light HAL compatibility: /sys/class/sec/sec_touchkey/ */
+	touchkey->sec_class = sec_class_hlte_get();
+	if (!IS_ERR(touchkey->sec_class)) {
+		touchkey->sec_dev = device_create_with_groups(
+			touchkey->sec_class, &client->dev, 0, touchkey,
+			tm2_sec_groups, "sec_touchkey");
+		if (IS_ERR(touchkey->sec_dev)) {
+			dev_warn(&client->dev,
+				 "failed to create sec_touchkey device: %ld\n",
+				 PTR_ERR(touchkey->sec_dev));
+			touchkey->sec_dev = NULL;
+		}
+	} else {
+		dev_warn(&client->dev,
+			 "failed to create sec class: %ld\n",
+			 PTR_ERR(touchkey->sec_class));
+		touchkey->sec_class = NULL;
+	}
+
+	error = devm_add_action_or_reset(&client->dev,
+					 tm2_touchkey_sec_cleanup, touchkey);
+	if (error) {
+		dev_err(&client->dev,
+			"failed to install sec cleanup handler: %d\n", error);
+		return error;
+	}
+
+	if (drm_is_panel_follower(&client->dev)) {
+		touchkey->panel_follower.funcs = &tm2_touchkey_panel_follower_funcs;
+		error = devm_drm_panel_add_follower(&client->dev,
+						    &touchkey->panel_follower);
+		if (error)
+			return dev_err_probe(&client->dev, error,
+					     "failed to register panel follower\n");
+	}
+
+	return 0;
+}
+
+static int tm2_touchkey_power_off_locked(struct tm2_touchkey_data *touchkey)
+{
+	if (touchkey->suspended)
+		return 0;
+
+	disable_irq(touchkey->client->irq);
+
+	mutex_lock(&touchkey->led_lock);
+	touchkey->suspended = true;
+	mutex_unlock(&touchkey->led_lock);
+
+	cancel_delayed_work_sync(&touchkey->led_off_work);
+	tm2_touchkey_power_disable(touchkey);
+
+	return 0;
+}
+
+static int tm2_touchkey_power_on_locked(struct tm2_touchkey_data *touchkey)
+{
+	int ret;
+
+	if (!touchkey->suspended)
+		return 0;
+
+	ret = tm2_touchkey_power_enable(touchkey);
+	if (ret) {
+		dev_err(&touchkey->client->dev, "failed to enable power: %d\n", ret);
+		return ret;
+	}
+
+	mutex_lock(&touchkey->led_lock);
+	touchkey->suspended = false;
+	mutex_unlock(&touchkey->led_lock);
+
+	enable_irq(touchkey->client->irq);
+
+	if (touchkey->led_dev.brightness != LED_OFF)
+		tm2_touchkey_led_brightness_set(&touchkey->led_dev,
+						touchkey->led_dev.brightness);
 
 	return 0;
 }
@@ -300,11 +552,15 @@ static int tm2_touchkey_suspend(struct device *dev)
 {
 	struct i2c_client *client = to_i2c_client(dev);
 	struct tm2_touchkey_data *touchkey = i2c_get_clientdata(client);
+	int ret;
 
-	disable_irq(client->irq);
-	tm2_touchkey_power_disable(touchkey);
+	if (drm_is_panel_follower(dev))
+		return 0;
 
-	return 0;
+	mutex_lock(&touchkey->pm_lock);
+	ret = tm2_touchkey_power_off_locked(touchkey);
+	mutex_unlock(&touchkey->pm_lock);
+	return ret;
 }
 
 static int tm2_touchkey_resume(struct device *dev)
@@ -313,14 +569,43 @@ static int tm2_touchkey_resume(struct device *dev)
 	struct tm2_touchkey_data *touchkey = i2c_get_clientdata(client);
 	int ret;
 
-	enable_irq(client->irq);
+	if (drm_is_panel_follower(dev))
+		return 0;
 
-	ret = tm2_touchkey_power_enable(touchkey);
-	if (ret)
-		dev_err(dev, "failed to enable power: %d\n", ret);
-
+	mutex_lock(&touchkey->pm_lock);
+	ret = tm2_touchkey_power_on_locked(touchkey);
+	mutex_unlock(&touchkey->pm_lock);
 	return ret;
 }
+
+static int tm2_touchkey_panel_prepared(struct drm_panel_follower *follower)
+{
+	struct tm2_touchkey_data *touchkey =
+		container_of(follower, struct tm2_touchkey_data, panel_follower);
+	int ret;
+
+	mutex_lock(&touchkey->pm_lock);
+	ret = tm2_touchkey_power_on_locked(touchkey);
+	mutex_unlock(&touchkey->pm_lock);
+	return ret;
+}
+
+static int tm2_touchkey_panel_unpreparing(struct drm_panel_follower *follower)
+{
+	struct tm2_touchkey_data *touchkey =
+		container_of(follower, struct tm2_touchkey_data, panel_follower);
+	int ret;
+
+	mutex_lock(&touchkey->pm_lock);
+	ret = tm2_touchkey_power_off_locked(touchkey);
+	mutex_unlock(&touchkey->pm_lock);
+	return ret;
+}
+
+static const struct drm_panel_follower_funcs tm2_touchkey_panel_follower_funcs = {
+	.panel_prepared = tm2_touchkey_panel_prepared,
+	.panel_unpreparing = tm2_touchkey_panel_unpreparing,
+};
 
 static DEFINE_SIMPLE_DEV_PM_OPS(tm2_touchkey_pm_ops,
 				tm2_touchkey_suspend, tm2_touchkey_resume);

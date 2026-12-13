@@ -1388,4 +1388,13 @@ config TOUCHSCREEN_HIMAX_HX83112B
 	  To compile this driver as a module, choose M here: the
 	  module will be called himax_hx83112b.
 
+config TOUCHSCREEN_WACOM_HLTE
+	tristate "Wacom G5SP W9010 EMR digitizer for Samsung hlte"
+	depends on I2C
+	depends on DRM || !DRM
+	depends on OF || COMPILE_TEST
+	help
+	  Say Y here to enable the Wacom G5SP S-Pen digitizer driver for
+	  Samsung Galaxy Note 3 (hlte).
+
 endif
