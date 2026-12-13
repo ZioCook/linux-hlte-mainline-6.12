@@ -1,0 +1,219 @@
+name: Build hlte Mainline Kernel (Linux 6.12)
+
+on:
+  push:
+    branches:
+      - 'hlte-6.12*'
+    tags:
+      - 'hlte-6.12*'
+  pull_request:
+    branches:
+      - 'hlte-6.12*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build zImage, DTB & Recovery Kernel ZIP
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install toolchain and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld llvm bc bison flex libssl-dev libelf-dev \
+            cpio zip unzip lz4 python3
+
+      - name: Prepare trampoline initramfs (busybox-static armhf)
+        run: |
+          echo "deb [arch=armhf] http://ports.ubuntu.com/ubuntu-ports noble main universe" | \
+            sudo tee /etc/apt/sources.list.d/ubuntu-ports-armhf.list >/dev/null
+          sudo dpkg --add-architecture armhf
+          sudo apt-get update || true
+          mkdir -p /tmp/bb_dl /tmp/trampoline_initramfs/{bin,sbin,dev,proc,sys,newroot,mnt_data}
+          (cd /tmp/bb_dl && apt-get download busybox-static:armhf)
+          dpkg-deb -x /tmp/bb_dl/busybox-static_*.deb /tmp/bb_extract
+          cp /tmp/bb_extract/bin/busybox /tmp/trampoline_initramfs/bin/busybox
+          chmod 0755 /tmp/trampoline_initramfs/bin/busybox
+
+          python3 - << 'PYEOF'
+          import pathlib
+          init_sh = '''#!/bin/busybox sh
+          /bin/busybox --install -s /bin
+
+          mount -t proc proc /proc
+          mount -t sysfs sysfs /sys
+          mount -t devtmpfs devtmpfs /dev
+
+          echo 0 > /sys/class/vtconsole/vtcon1/bind 2>/dev/null || true
+          if [ -d /sys/bus/platform/drivers/simple-framebuffer ]; then
+              for d in /sys/bus/platform/drivers/simple-framebuffer/*; do
+                  [ -e "$d" ] && echo "${d##*/}" > /sys/bus/platform/drivers/simple-framebuffer/unbind 2>/dev/null || true
+              done
+          fi
+          for bl in /sys/class/backlight/*; do
+              if [ -d "$bl" ]; then
+                  echo 80 > "$bl/brightness" 2>/dev/null || true
+                  echo 0 > "$bl/bl_power" 2>/dev/null || true
+              fi
+          done
+
+          rescue_shell() {
+              echo "[TRAMPOLINE-NATIVE] RESCUE MODE: $1" > /dev/kmsg
+              while true; do sleep 60; done
+          }
+
+          echo "[TRAMPOLINE-NATIVE] Waiting for /dev/mmcblk0p23 (system EROFS)..." > /dev/kmsg
+          for i in $(seq 1 40); do
+              [ -b /dev/mmcblk0p23 ] && break
+              sleep 0.25
+          done
+          [ -b /dev/mmcblk0p23 ] || rescue_shell "mmcblk0p23 not found"
+
+          echo "[TRAMPOLINE-NATIVE] Mounting /dev/mmcblk0p23 (erofs ro) -> /newroot..." > /dev/kmsg
+          mount -t erofs -o ro /dev/mmcblk0p23 /newroot || rescue_shell "mount mmcblk0p23 erofs failed"
+
+          ([ -L /newroot/init ] && [ -x /newroot/system/bin/init ]) || [ -x /newroot/init ] || rescue_shell "/newroot/init missing"
+
+          echo "[TRAMPOLINE-NATIVE] Handing off to Android /init via switch_root..." > /dev/kmsg
+          umount /dev 2>/dev/null || true
+          umount /sys 2>/dev/null || true
+          umount /proc 2>/dev/null || true
+
+          exec /bin/busybox switch_root /newroot /init
+          '''
+          import textwrap
+          p = pathlib.Path("/tmp/trampoline_initramfs/init")
+          p.write_text(textwrap.dedent(init_sh))
+          p.chmod(0o755)
+          PYEOF
+          head -n 3 /tmp/trampoline_initramfs/init
+
+      - name: Determine variant (vanilla vs ksu) and kernel version
+        id: meta
+        run: |
+          KVER=$(make -s kernelversion)
+          if grep -q '^CONFIG_KSU' arch/arm/configs/hlte_mainline_defconfig; then
+            VARIANT="ksu"
+          else
+            VARIANT="vanilla"
+          fi
+          echo "kver=${KVER}" >> "$GITHUB_OUTPUT"
+          echo "variant=${VARIANT}" >> "$GITHUB_OUTPUT"
+          echo "Building Linux ${KVER} (${VARIANT})..."
+
+      - name: Configure and build zImage + DTB
+        run: |
+          mkdir -p out
+          make O=out ARCH=arm LLVM=1 LLVM_IAS=1 hlte_mainline_defconfig
+          ./scripts/config --file out/.config --set-str INITRAMFS_SOURCE "/tmp/trampoline_initramfs"
+          make O=out ARCH=arm LLVM=1 LLVM_IAS=1 olddefconfig
+
+          # Verify DTB with W=1
+          make O=out ARCH=arm LLVM=1 LLVM_IAS=1 W=1 qcom/qcom-msm8974-samsung-hlte.dtb
+
+          # Build zImage with exact local Krait flags
+          make O=out -j"$(nproc)" ARCH=arm LLVM=1 LLVM_IAS=1 \
+            KCFLAGS="-O2 -mcpu=krait" KBUILD_LDFLAGS="-O3" \
+            zImage qcom/qcom-msm8974-samsung-hlte.dtb
+
+      - name: Package IMG and extlinux Recovery Kernel ZIP
+        run: |
+          KVER="${{ steps.meta.outputs.kver }}"
+          VARIANT="${{ steps.meta.outputs.variant }}"
+          BASE="hlte-${KVER}-${VARIANT}"
+          mkdir -p dist /tmp/kzip/META-INF/com/google/android /tmp/kzip/boot
+
+          cp out/arch/arm/boot/zImage "dist/${BASE}-zImage_mainline_native"
+          cp out/arch/arm/boot/dts/qcom/qcom-msm8974-samsung-hlte.dtb "dist/${BASE}.dtb"
+
+          # Raw zImage + appended DTB image
+          cat out/arch/arm/boot/zImage \
+              out/arch/arm/boot/dts/qcom/qcom-msm8974-samsung-hlte.dtb \
+              > "dist/${BASE}-zImage-dtb.img"
+
+          # Recovery-flashable extlinux kernel ZIP (safe for lk2nd: never overwrites boot partition!)
+          cp out/arch/arm/boot/zImage /tmp/kzip/boot/zImage_mainline_native
+          cp out/arch/arm/boot/dts/qcom/qcom-msm8974-samsung-hlte.dtb /tmp/kzip/boot/qcom-msm8974-samsung-hlte.dtb
+
+          python3 - << 'PYEOF'
+          import pathlib, textwrap
+
+          extlinux = textwrap.dedent('''\
+          timeout 30
+          default hlte-erofs-native
+
+          label hlte-erofs-native
+            linux zImage_mainline_native
+            fdt qcom-msm8974-samsung-hlte.dtb
+            append loglevel=3 androidboot.hardware=qcom androidboot.selinux=permissive firmware_class.path=/vendor/firmware clk_ignore_unused pd_ignore_unused cpuidle.governor=teo
+
+          label hlte-recovery
+            linux zImage_recovery
+            fdt qcom-msm8974-samsung-hlte.dtb
+            append loglevel=3 androidboot.hardware=qcom androidboot.selinux=permissive clk_ignore_unused pd_ignore_unused
+          ''')
+          pathlib.Path("/tmp/kzip/boot/extlinux.conf").write_text(extlinux)
+
+          update_bin = textwrap.dedent('''\
+          #!/sbin/sh
+          OUTFD=$2
+          ZIPFILE=$3
+          ui_print() { echo "ui_print $1" > /proc/self/fd/$OUTFD; echo "ui_print" > /proc/self/fd/$OUTFD; }
+          set_progress() { echo "set_progress $1" > /proc/self/fd/$OUTFD; }
+
+          ui_print "================================================"
+          ui_print " hlte Mainline Kernel Flasher (lk2nd/extlinux)"
+          ui_print "================================================"
+          set_progress 0.1
+
+          mkdir -p /cache
+          if ! grep -q ' /cache ' /proc/mounts; then
+              mount /cache 2>/dev/null || \
+              mount -t ext4 /dev/block/platform/soc/f9824900.mmc/by-name/cache /cache 2>/dev/null || \
+              mount -t ext4 /dev/block/platform/msm_sdcc.1/by-name/cache /cache 2>/dev/null || \
+              mount -t ext4 /dev/block/bootdevice/by-name/cache /cache 2>/dev/null || true
+          fi
+          grep -q ' /cache ' /proc/mounts || { ui_print "ERROR: Failed to mount /cache!"; exit 1; }
+
+          mkdir -p /cache/extlinux
+          ui_print "-> Updating /cache/extlinux/zImage_mainline_native..."
+          set_progress 0.4
+          unzip -p "$ZIPFILE" boot/zImage_mainline_native > /cache/extlinux/zImage_mainline_native || exit 1
+          ui_print "-> Updating /cache/extlinux/qcom-msm8974-samsung-hlte.dtb..."
+          set_progress 0.7
+          unzip -p "$ZIPFILE" boot/qcom-msm8974-samsung-hlte.dtb > /cache/extlinux/qcom-msm8974-samsung-hlte.dtb || exit 1
+          if [ ! -f /cache/extlinux/extlinux.conf ]; then
+              ui_print "-> Installing default /cache/extlinux/extlinux.conf..."
+              unzip -p "$ZIPFILE" boot/extlinux.conf > /cache/extlinux/extlinux.conf || exit 1
+          fi
+          chmod 0644 /cache/extlinux/zImage_mainline_native /cache/extlinux/qcom-msm8974-samsung-hlte.dtb
+          sync
+          set_progress 1.0
+          ui_print "-> Kernel updated cleanly! Ready to reboot."
+          exit 0
+          ''')
+          up = pathlib.Path("/tmp/kzip/META-INF/com/google/android/update-binary")
+          up.write_text(update_bin)
+          up.chmod(0o755)
+          pathlib.Path("/tmp/kzip/META-INF/com/google/android/updater-script").write_text("# Dummy updater-script\n")
+          PYEOF
+
+          (cd /tmp/kzip && zip -0 -r "$GITHUB_WORKSPACE/dist/${BASE}-kernel.zip" META-INF boot)
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hlte-${{ steps.meta.outputs.kver }}-${{ steps.meta.outputs.variant }}
+          path: dist/*
+          retention-days: 30
