@@ -258,6 +258,8 @@ static int q6adm_callback(struct apr_device *adev, struct apr_resp_pkt *data)
 			kref_put(&copp->refcount, q6adm_free_copp);
 			break;
 		}
+
+		copp->result.status = open->status;
 		copp->result.opcode = hdr->opcode;
 		copp->id = open->copp_id;
 		wake_up(&copp->wait);
@@ -351,6 +353,7 @@ static int q6adm_device_open(struct q6adm *adm, struct q6copp *copp,
 	open->flags = ADM_LEGACY_DEVICE_SESSION;
 	open->mode_of_operation = path;
 	open->endpoint_id_1 = afe_port;
+	open->endpoint_id_2 = 0xFFFF;
 	open->topology_id = topology;
 	open->dev_num_channel = channel_mode & 0x00FF;
 	open->bit_width = bit_width;
@@ -530,6 +533,9 @@ int q6adm_matrix_map(struct device *dev, int path,
 		kref_put(&copp->refcount, q6adm_free_copp);
 	}
 
+	if (payload_map.num_copps > 0)
+		pkt->hdr.dest_port = copps_list[0];
+
 	mutex_lock(&adm->lock);
 	adm->result.status = 0;
 	adm->result.opcode = 0;
@@ -543,6 +549,7 @@ int q6adm_matrix_map(struct device *dev, int path,
 	ret = wait_event_timeout(adm->matrix_map_wait,
 				 adm->result.opcode == pkt->hdr.opcode,
 				 msecs_to_jiffies(TIMEOUT_MS));
+
 	if (!ret) {
 		dev_err(dev, "routing for stream %d failed\n",
 		       payload_map.session_id);

@@ -425,11 +425,12 @@ static int q6slim_set_channel_map(struct snd_soc_dai *dai,
 			return -EINVAL;
 		}
 
-		for (i = 0; i < tx_num; i++)
+		for (i = 0; i < tx_num && i < AFE_PORT_MAX_AUDIO_CHAN_CNT; i++)
 			pcfg->slim.ch_mapping[i] = tx_slot[i];
+		for (; i < AFE_PORT_MAX_AUDIO_CHAN_CNT; i++)
+			pcfg->slim.ch_mapping[i] = 0;
 
-		pcfg->slim.num_channels = tx_num;
-
+		pcfg->slim.num_channels = min_t(unsigned int, tx_num, AFE_PORT_MAX_AUDIO_CHAN_CNT);
 
 	} else {
 		if (!rx_slot) {
@@ -437,11 +438,12 @@ static int q6slim_set_channel_map(struct snd_soc_dai *dai,
 			return -EINVAL;
 		}
 
-		for (i = 0; i < rx_num; i++)
-			pcfg->slim.ch_mapping[i] =   rx_slot[i];
+		for (i = 0; i < rx_num && i < AFE_PORT_MAX_AUDIO_CHAN_CNT; i++)
+			pcfg->slim.ch_mapping[i] = rx_slot[i];
+		for (; i < AFE_PORT_MAX_AUDIO_CHAN_CNT; i++)
+			pcfg->slim.ch_mapping[i] = 0;
 
-		pcfg->slim.num_channels = rx_num;
-
+		pcfg->slim.num_channels = min_t(unsigned int, rx_num, AFE_PORT_MAX_AUDIO_CHAN_CNT);
 	}
 
 	return 0;
