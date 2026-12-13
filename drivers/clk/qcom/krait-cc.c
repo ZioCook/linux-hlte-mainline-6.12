@@ -192,7 +192,7 @@ krait_add_sec_mux(struct device *dev, int id, const char *s,
 		sec_mux_list[1].fw_name = parent_name;
 		sec_mux_list[1].name = parent_name;
 	} else {
-		sec_mux_list[1].name = "apu_aux";
+		sec_mux_list[1].name = "acpu_aux";
 	}
 
 	ret = devm_clk_hw_register(dev, &mux->hw);
@@ -407,7 +407,7 @@ static int krait_cc_probe(struct platform_device *pdev)
 	 * circumstances.
 	 */
 	cur_rate = clk_get_rate(clks[l2_mux]);
-	aux_rate = 384000000;
+	aux_rate = of_machine_is_compatible("qcom,msm8974") ? 300000000 : 384000000;
 	if (cur_rate < aux_rate) {
 		pr_info("L2 @ Undefined rate. Forcing new rate.\n");
 		cur_rate = aux_rate;
