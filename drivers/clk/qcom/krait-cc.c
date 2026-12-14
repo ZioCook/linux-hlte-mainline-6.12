@@ -5,92 +5,11 @@
 #include <linux/init.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/cpufreq.h>
 #include <linux/mutex.h>
 #include <linux/pm_domain.h>
-
-static struct clk *krait_l2_clk;
-static struct device *krait_l2_dev;
-static DEFINE_MUTEX(krait_l2_lock);
-static unsigned int krait_cpu_khz[4] = { 729600, 729600, 729600, 729600 };
-static unsigned int krait_cur_l2_khz = 729600;
-
-static void krait_l2_map(unsigned int max_cpu_khz, unsigned int *l2_khz,
-			 unsigned int *vddcx_level)
-{
-	if (max_cpu_khz <= 729600) {
-		*l2_khz = 729600;
-		*vddcx_level = 4;
-	} else if (max_cpu_khz <= 1190400) {
-		*l2_khz = 1190400;
-		*vddcx_level = 6;
-	} else if (max_cpu_khz < 1728000) {
-		*l2_khz = 1497600;
-		*vddcx_level = 6;
-	} else {
-		*l2_khz = 1728000;
-		*vddcx_level = 6;
-	}
-}
-
-static int krait_l2_cpufreq_notifier(struct notifier_block *nb,
-				     unsigned long val, void *data)
-{
-	struct cpufreq_freqs *freqs = data;
-	unsigned int cpu, max_cpu = 0, target_l2, target_lvl;
-
-	if (!krait_l2_clk || !freqs || !freqs->policy)
-		return NOTIFY_OK;
-
-	mutex_lock(&krait_l2_lock);
-
-	if (val == CPUFREQ_PRECHANGE && freqs->new < freqs->old) {
-		for (cpu = 0; cpu < 4; cpu++) {
-			unsigned int f = cpumask_test_cpu(cpu, freqs->policy->cpus) ?
-					 freqs->new : krait_cpu_khz[cpu];
-			if (f > max_cpu)
-				max_cpu = f;
-		}
-		krait_l2_map(max_cpu, &target_l2, &target_lvl);
-		if (target_l2 < krait_cur_l2_khz) {
-			if (!clk_set_rate(krait_l2_clk, (unsigned long)target_l2 * 1000UL)) {
-				krait_cur_l2_khz = target_l2;
-				if (krait_l2_dev && krait_l2_dev->pm_domain)
-					dev_pm_genpd_set_performance_state(krait_l2_dev, target_lvl);
-			}
-		}
-	} else if (val == CPUFREQ_POSTCHANGE) {
-		for_each_cpu(cpu, freqs->policy->cpus) {
-			if (cpu < 4)
-				krait_cpu_khz[cpu] = freqs->new;
-		}
-		for (cpu = 0; cpu < 4; cpu++) {
-			if (krait_cpu_khz[cpu] > max_cpu)
-				max_cpu = krait_cpu_khz[cpu];
-		}
-		krait_l2_map(max_cpu, &target_l2, &target_lvl);
-		if (target_l2 > krait_cur_l2_khz) {
-			if (krait_l2_dev && krait_l2_dev->pm_domain)
-				dev_pm_genpd_set_performance_state(krait_l2_dev, target_lvl);
-			if (!clk_set_rate(krait_l2_clk, (unsigned long)target_l2 * 1000UL))
-				krait_cur_l2_khz = target_l2;
-		} else if (target_l2 < krait_cur_l2_khz) {
-			if (!clk_set_rate(krait_l2_clk, (unsigned long)target_l2 * 1000UL)) {
-				krait_cur_l2_khz = target_l2;
-				if (krait_l2_dev && krait_l2_dev->pm_domain)
-					dev_pm_genpd_set_performance_state(krait_l2_dev, target_lvl);
-			}
-		}
-	}
-
-	mutex_unlock(&krait_l2_lock);
-	return NOTIFY_OK;
-}
-
-static struct notifier_block krait_l2_nb = {
-	.notifier_call = krait_l2_cpufreq_notifier,
-};
-#include <linux/property.h>
+#include <linux/pm_runtime.h>
 #include <linux/err.h>
 #include <linux/io.h>
 #include <linux/of.h>
@@ -429,6 +348,104 @@ static const struct of_device_id krait_cc_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, krait_cc_match_table);
 
+static struct clk *krait_l2_clk;
+static struct device *krait_l2_dev;
+static DEFINE_MUTEX(krait_l2_lock);
+static unsigned int krait_cpu_khz[4];
+static unsigned int krait_cur_l2_khz;
+static unsigned int krait_cur_lvl;
+
+static void krait_l2_map(unsigned int max_cpu_khz, unsigned int *l2_khz,
+			 unsigned int *vddcx_level)
+{
+	if (max_cpu_khz <= 960000) {
+		*l2_khz = 729600;
+		*vddcx_level = 4;
+	} else if (max_cpu_khz <= 1497600) {
+		*l2_khz = 1190400;
+		*vddcx_level = 6;
+	} else if (max_cpu_khz <= 1958400) {
+		*l2_khz = 1497600;
+		*vddcx_level = 6;
+	} else {
+		*l2_khz = 1728000;
+		*vddcx_level = 6;
+	}
+}
+
+static void krait_l2_apply_locked(unsigned int target_l2, unsigned int target_lvl)
+{
+	if (target_l2 > krait_cur_l2_khz) {
+		if (krait_l2_dev && krait_l2_dev->pm_domain &&
+		    target_lvl > krait_cur_lvl) {
+			if (!dev_pm_genpd_set_performance_state(krait_l2_dev, target_lvl))
+				krait_cur_lvl = target_lvl;
+		}
+		if (!clk_set_rate(krait_l2_clk, (unsigned long)target_l2 * 1000UL))
+			krait_cur_l2_khz = target_l2;
+	} else if (target_l2 < krait_cur_l2_khz) {
+		if (!clk_set_rate(krait_l2_clk, (unsigned long)target_l2 * 1000UL)) {
+			krait_cur_l2_khz = target_l2;
+			if (krait_l2_dev && krait_l2_dev->pm_domain &&
+			    target_lvl != krait_cur_lvl) {
+				if (!dev_pm_genpd_set_performance_state(krait_l2_dev, target_lvl))
+					krait_cur_lvl = target_lvl;
+			}
+		}
+	} else if (krait_l2_dev && krait_l2_dev->pm_domain &&
+		   target_lvl != krait_cur_lvl) {
+		if (!dev_pm_genpd_set_performance_state(krait_l2_dev, target_lvl))
+			krait_cur_lvl = target_lvl;
+	}
+}
+
+static unsigned int krait_max_cpu_khz_locked(void)
+{
+	unsigned int cpu, max_cpu = 0;
+
+	for (cpu = 0; cpu < 4; cpu++) {
+		if (cpu_online(cpu) && krait_cpu_khz[cpu] > max_cpu)
+			max_cpu = krait_cpu_khz[cpu];
+	}
+	return max_cpu;
+}
+
+static int krait_l2_cpufreq_notifier(struct notifier_block *nb,
+				     unsigned long val, void *data)
+{
+	struct cpufreq_freqs *freqs = data;
+	unsigned int cpu, target_l2, target_lvl;
+
+	if (!krait_l2_clk || !freqs || !freqs->policy)
+		return NOTIFY_OK;
+
+	mutex_lock(&krait_l2_lock);
+
+	if (val == CPUFREQ_PRECHANGE && freqs->new < freqs->old) {
+		for_each_cpu(cpu, freqs->policy->cpus) {
+			if (cpu < 4)
+				krait_cpu_khz[cpu] = freqs->new;
+		}
+		krait_l2_map(krait_max_cpu_khz_locked(), &target_l2, &target_lvl);
+		if (target_l2 < krait_cur_l2_khz)
+			krait_l2_apply_locked(target_l2, target_lvl);
+	} else if (val == CPUFREQ_POSTCHANGE) {
+		for_each_cpu(cpu, freqs->policy->cpus) {
+			if (cpu < 4)
+				krait_cpu_khz[cpu] = freqs->new;
+		}
+		krait_l2_map(krait_max_cpu_khz_locked(), &target_l2, &target_lvl);
+		krait_l2_apply_locked(target_l2, target_lvl);
+	}
+
+	mutex_unlock(&krait_l2_lock);
+	return NOTIFY_OK;
+}
+
+static struct notifier_block krait_l2_nb = {
+	.notifier_call = krait_l2_cpufreq_notifier,
+};
+
 static int krait_cc_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -518,12 +535,25 @@ static int krait_cc_probe(struct platform_device *pdev)
 	of_clk_add_provider(dev->of_node, krait_of_get, clks);
 
 	if (of_machine_is_compatible("qcom,msm8974")) {
+		unsigned int cpu, init_lvl = 6;
+
 		krait_l2_clk = clks[l2_mux];
 		krait_l2_dev = dev;
 		krait_cur_l2_khz = clk_get_rate(krait_l2_clk) / 1000;
+		for (cpu = 0; cpu < 4; cpu++)
+			krait_cpu_khz[cpu] = clk_get_rate(clks[cpu]) / 1000;
+
+		if (dev->pm_domain) {
+			pm_runtime_enable(dev);
+			pm_runtime_get_sync(dev);
+			init_lvl = (krait_cur_l2_khz <= 729600) ? 4 : 6;
+			if (!dev_pm_genpd_set_performance_state(dev, init_lvl))
+				krait_cur_lvl = init_lvl;
+		}
+
 		cpufreq_register_notifier(&krait_l2_nb, CPUFREQ_TRANSITION_NOTIFIER);
-		pr_info("krait-cc: registered dynamic L2 scaling (initial %u kHz)\n",
-			krait_cur_l2_khz);
+		pr_info("krait-cc: registered dynamic L2 scaling (initial %u kHz, cx_ao %u)\n",
+			krait_cur_l2_khz, krait_cur_lvl);
 	}
 
 	return 0;
