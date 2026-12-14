@@ -153,7 +153,7 @@ void msm_devfreq_init(struct msm_gpu *gpu)
 	 * at (for ex) 30fps at 50% utilization.
 	 */
 	priv->gpu_devfreq_config.upthreshold = 50;
-	priv->gpu_devfreq_config.downdifferential = 10;
+	priv->gpu_devfreq_config.downdifferential = 15;
 
 	mutex_init(&df->lock);
 	df->suspended = true;

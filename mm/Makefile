@@ -145,3 +145,6 @@ obj-$(CONFIG_GENERIC_IOREMAP) += ioremap.o
 obj-$(CONFIG_SHRINKER_DEBUG) += shrinker_debug.o
 obj-$(CONFIG_EXECMEM) += execmem.o
 obj-$(CONFIG_TMPFS_QUOTA) += shmem_quota.o
+CFLAGS_page_alloc.o += -O3
+CFLAGS_memory.o += -O3
+CFLAGS_slub.o += -O3

@@ -163,7 +163,7 @@ jobs:
 
           # Build zImage with LLVM/Clang 23 + ccache
           make O=out -j"$(nproc)" ARCH=arm LLVM=-23 LLVM_IAS=1 \
-            CC="ccache clang-23" KCFLAGS="-mcpu=krait" \
+            CC="ccache clang-23" KCFLAGS="-mcpu=krait -mtune=krait" \
             zImage qcom/qcom-msm8974-samsung-hlte.dtb
 
       - name: Build stripped recovery kernel (vanilla branch only)
@@ -180,7 +180,7 @@ jobs:
             --disable STACKPROTECTOR_PER_TASK
           make O=out_rec ARCH=arm LLVM=-23 LLVM_IAS=1 olddefconfig
           make O=out_rec -j"$(nproc)" ARCH=arm LLVM=-23 LLVM_IAS=1 \
-            CC="ccache clang-23" KCFLAGS="-mcpu=krait" zImage
+            CC="ccache clang-23" KCFLAGS="-mcpu=krait -mtune=krait" zImage
 
       - name: Show ccache statistics
         run: ccache -s
