@@ -24,7 +24,7 @@ static void krait_l2_map(unsigned int max_cpu_khz, unsigned int *l2_khz,
 	} else if (max_cpu_khz <= 1190400) {
 		*l2_khz = 1190400;
 		*vddcx_level = 6;
-	} else if (max_cpu_khz <= 1728000) {
+	} else if (max_cpu_khz < 1728000) {
 		*l2_khz = 1497600;
 		*vddcx_level = 6;
 	} else {
