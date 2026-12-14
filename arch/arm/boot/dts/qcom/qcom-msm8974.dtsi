@@ -351,6 +351,7 @@
 		compatible = "qcom,krait-cc-v2";
 		clocks = <&hfpll0>, <&hfpll1>, <&hfpll2>, <&hfpll3>, <&hfpll_l2>;
 		clock-names = "hfpll0", "hfpll1", "hfpll2", "hfpll3", "hfpll_l2";
+		power-domains = <&rpmpd MSM8974_VDDCX_AO>;
 		#clock-cells = <1>;
 	};
 
