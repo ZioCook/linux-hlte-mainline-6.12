@@ -1292,3 +1292,18 @@
 		};
 	};
 };
+
+&imem {
+	reboot-mode {
+		mode-download = <0x12345671>;
+	};
+};
+
+&pm8941_0 {
+	pon@800 {
+		compatible = "qcom,pm8916-pon";
+		mode-normal = <0x0>;
+		mode-recovery = <0x1>;
+		mode-bootloader = <0x2>;
+	};
+};
