@@ -1,0 +1,29 @@
+# Stripped mainline Linux 6.12 recovery kernel fragment for Samsung Galaxy Note 3 (hlte)
+# Apply on top of hlte_mainline_defconfig via:
+#   ./scripts/kconfig/merge_config.sh -m .config arch/arm/configs/hlte_recovery.fragment
+
+# Maximize compression for lk2nd 50 MiB boot window
+# CONFIG_KERNEL_LZ4 is not set
+CONFIG_KERNEL_XZ=y
+CONFIG_SYSCON_REBOOT_MODE=y
+
+# No embedded GPU firmware or KernelSU in recovery
+CONFIG_EXTRA_FIRMWARE=""
+# CONFIG_KSU is not set
+
+# Strip subsystems unused in LineageOS Recovery
+# CONFIG_MEDIA_SUPPORT is not set
+# CONFIG_VIDEO_IMX135_HLTE is not set
+# CONFIG_VIDEO_S5K6B2YX_HLTE is not set
+# CONFIG_SOUND is not set
+# CONFIG_SLIMBUS is not set
+# CONFIG_REMOTEPROC is not set
+# CONFIG_QRTR is not set
+# CONFIG_WLAN is not set
+# CONFIG_BT is not set
+# CONFIG_NFC is not set
+# CONFIG_NFC_BCM2079X_HLTE is not set
+# CONFIG_ICE4_IR_HLTE is not set
+# CONFIG_SSP_HLTE is not set
+# CONFIG_TOUCHSCREEN_WACOM_HLTE is not set
+# CONFIG_NETFILTER is not set
