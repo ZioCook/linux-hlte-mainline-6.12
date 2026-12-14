@@ -25,7 +25,7 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Install LLVM/Clang 21 toolchain and build dependencies
+      - name: Install LLVM/Clang 23 toolchain and build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -33,12 +33,12 @@ jobs:
             cpio zip unzip lz4 python3
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | \
             sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
-          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | \
-            sudo tee /etc/apt/sources.list.d/llvm-21.list >/dev/null
-          sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/llvm-21.list -o Dir::Etc::sourceparts=-
-          sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21
-          clang-21 --version
-          ld.lld-21 --version
+          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | \
+            sudo tee /etc/apt/sources.list.d/llvm-23.list >/dev/null
+          sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/llvm-23.list -o Dir::Etc::sourceparts=-
+          sudo apt-get install -y --no-install-recommends clang-23 lld-23 llvm-23
+          clang-23 --version
+          ld.lld-23 --version
 
       - name: Prepare trampoline initramfs (busybox-static armhf)
         run: |
@@ -132,19 +132,19 @@ jobs:
       - name: Configure and build zImage + DTB
         run: |
           mkdir -p out
-          make O=out ARCH=arm LLVM=-21 LLVM_IAS=1 hlte_mainline_defconfig
+          make O=out ARCH=arm LLVM=-23 LLVM_IAS=1 hlte_mainline_defconfig
           ./scripts/config --file out/.config \
             --set-str INITRAMFS_SOURCE "/tmp/trampoline_initramfs" \
             --set-str EXTRA_FIRMWARE "qcom/a330_pm4.fw qcom/a330_pfp.fw" \
             --set-str EXTRA_FIRMWARE_DIR "/tmp/fw" \
             --disable STACKPROTECTOR_PER_TASK
-          make O=out ARCH=arm LLVM=-21 LLVM_IAS=1 olddefconfig
+          make O=out ARCH=arm LLVM=-23 LLVM_IAS=1 olddefconfig
 
           # Verify DTB with W=1
-          make O=out ARCH=arm LLVM=-21 LLVM_IAS=1 W=1 qcom/qcom-msm8974-samsung-hlte.dtb
+          make O=out ARCH=arm LLVM=-23 LLVM_IAS=1 W=1 qcom/qcom-msm8974-samsung-hlte.dtb
 
-          # Build zImage with exact local Krait flags (LLVM/Clang 21)
-          make O=out -j"$(nproc)" ARCH=arm LLVM=-21 LLVM_IAS=1 \
+          # Build zImage with exact local Krait flags (LLVM/Clang 23)
+          make O=out -j"$(nproc)" ARCH=arm LLVM=-23 LLVM_IAS=1 \
             KCFLAGS="-O2 -mcpu=krait" KBUILD_LDFLAGS="-O3" \
             zImage qcom/qcom-msm8974-samsung-hlte.dtb
 
