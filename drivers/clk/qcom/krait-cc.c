@@ -577,15 +577,17 @@ static int krait_cc_probe(struct platform_device *pdev)
 		unsigned int cpu, init_lvl = 6;
 		struct clk *l2_aux, *l2_sec;
 
-		/* Park krait_l2_sec_mux on acpu_l2_aux (600 MHz) and krait0..3_sec_mux on acpu_aux (300 MHz) */
+		/*
+		 * On MSM8974 (unique_aux=false), all 5 sec_muxes (krait0..3 + l2) have
+		 * parents [qsb (1 Hz), acpu_aux (300 MHz)]. Park all 5 on acpu_aux so
+		 * qsb is never used during HFPLL rate changes.
+		 */
 		l2_aux = __clk_lookup("acpu_l2_aux");
-		l2_sec = __clk_lookup("krait_l2_sec_mux");
 		if (l2_aux) {
 			clk_set_rate(l2_aux, 600000000);
 			clk_prepare_enable(l2_aux);
-			if (l2_sec)
-				clk_set_parent(l2_sec, l2_aux);
 		}
+		l2_sec = __clk_lookup("krait_l2_sec_mux");
 		{
 			struct clk *cpu_aux = __clk_lookup("acpu_aux");
 			static const char *const cpu_sec_names[4] = {
@@ -594,6 +596,8 @@ static int krait_cc_probe(struct platform_device *pdev)
 			};
 			if (cpu_aux) {
 				clk_prepare_enable(cpu_aux);
+				if (l2_sec)
+					clk_set_parent(l2_sec, cpu_aux);
 				for (cpu = 0; cpu < 4; cpu++) {
 					struct clk *csec = __clk_lookup(cpu_sec_names[cpu]);
 					if (csec)
