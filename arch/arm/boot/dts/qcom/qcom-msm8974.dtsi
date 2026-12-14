@@ -2967,7 +2967,7 @@
 
 			trips {
 				cpu_alert0: trip0 {
-					temperature = <84000>;
+					temperature = <85000>;
 					hysteresis = <2000>;
 					type = "passive";
 				};
@@ -2986,11 +2986,11 @@
 			cooling-maps {
 				map0 {
 					trip = <&cpu_alert0>;
-					cooling-device = <&CPU0 THERMAL_NO_LIMIT 7>;
+					cooling-device = <&CPU0 THERMAL_NO_LIMIT 4>;
 				};
 				map1 {
 					trip = <&cpu_alert0_high>;
-					cooling-device = <&CPU0 7 THERMAL_NO_LIMIT>;
+					cooling-device = <&CPU0 4 THERMAL_NO_LIMIT>;
 				};
 			};
 		};
@@ -3003,7 +3003,7 @@
 
 			trips {
 				cpu_alert1: trip0 {
-					temperature = <84000>;
+					temperature = <85000>;
 					hysteresis = <2000>;
 					type = "passive";
 				};
@@ -3022,11 +3022,11 @@
 			cooling-maps {
 				map0 {
 					trip = <&cpu_alert1>;
-					cooling-device = <&CPU1 THERMAL_NO_LIMIT 7>;
+					cooling-device = <&CPU1 THERMAL_NO_LIMIT 4>;
 				};
 				map1 {
 					trip = <&cpu_alert1_high>;
-					cooling-device = <&CPU1 7 THERMAL_NO_LIMIT>;
+					cooling-device = <&CPU1 4 THERMAL_NO_LIMIT>;
 				};
 			};
 		};
@@ -3039,7 +3039,7 @@
 
 			trips {
 				cpu_alert2: trip0 {
-					temperature = <84000>;
+					temperature = <85000>;
 					hysteresis = <2000>;
 					type = "passive";
 				};
@@ -3058,11 +3058,11 @@
 			cooling-maps {
 				map0 {
 					trip = <&cpu_alert2>;
-					cooling-device = <&CPU2 THERMAL_NO_LIMIT 7>;
+					cooling-device = <&CPU2 THERMAL_NO_LIMIT 4>;
 				};
 				map1 {
 					trip = <&cpu_alert2_high>;
-					cooling-device = <&CPU2 7 THERMAL_NO_LIMIT>;
+					cooling-device = <&CPU2 4 THERMAL_NO_LIMIT>;
 				};
 			};
 		};
@@ -3075,7 +3075,7 @@
 
 			trips {
 				cpu_alert3: trip0 {
-					temperature = <84000>;
+					temperature = <85000>;
 					hysteresis = <2000>;
 					type = "passive";
 				};
@@ -3094,11 +3094,11 @@
 			cooling-maps {
 				map0 {
 					trip = <&cpu_alert3>;
-					cooling-device = <&CPU3 THERMAL_NO_LIMIT 7>;
+					cooling-device = <&CPU3 THERMAL_NO_LIMIT 4>;
 				};
 				map1 {
 					trip = <&cpu_alert3_high>;
-					cooling-device = <&CPU3 7 THERMAL_NO_LIMIT>;
+					cooling-device = <&CPU3 4 THERMAL_NO_LIMIT>;
 				};
 			};
 		};
