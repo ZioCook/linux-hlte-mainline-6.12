@@ -139,13 +139,15 @@ jobs:
             --set-str EXTRA_FIRMWARE_DIR "/tmp/fw" \
             --disable STACKPROTECTOR_PER_TASK
           make O=out ARCH=arm LLVM=-23 LLVM_IAS=1 olddefconfig
+          grep -q '^CONFIG_STACKPROTECTOR_STRONG=y' out/.config
+          grep -q '^CONFIG_SYSCON_REBOOT_MODE=y' out/.config
 
           # Verify DTB with W=1
           make O=out ARCH=arm LLVM=-23 LLVM_IAS=1 W=1 qcom/qcom-msm8974-samsung-hlte.dtb
 
           # Build zImage with exact local Krait flags (LLVM/Clang 23)
           make O=out -j"$(nproc)" ARCH=arm LLVM=-23 LLVM_IAS=1 \
-            KCFLAGS="-O2 -mcpu=krait" KBUILD_LDFLAGS="-O3" \
+            KCFLAGS="-mcpu=krait" \
             zImage qcom/qcom-msm8974-samsung-hlte.dtb
 
       - name: Package IMG and extlinux Recovery Kernel ZIP
@@ -210,15 +212,21 @@ jobs:
           mkdir -p /cache/extlinux
           ui_print "-> Updating /cache/extlinux/zImage_mainline_native..."
           set_progress 0.4
-          unzip -p "$ZIPFILE" boot/zImage_mainline_native > /cache/extlinux/zImage_mainline_native || exit 1
+          unzip -p "$ZIPFILE" boot/zImage_mainline_native > /cache/extlinux/zImage_mainline_native.new || exit 1
           ui_print "-> Updating /cache/extlinux/qcom-msm8974-samsung-hlte.dtb..."
           set_progress 0.7
-          unzip -p "$ZIPFILE" boot/qcom-msm8974-samsung-hlte.dtb > /cache/extlinux/qcom-msm8974-samsung-hlte.dtb || exit 1
+          unzip -p "$ZIPFILE" boot/qcom-msm8974-samsung-hlte.dtb > /cache/extlinux/qcom-msm8974-samsung-hlte.dtb.new || exit 1
+          chmod 0644 /cache/extlinux/zImage_mainline_native.new /cache/extlinux/qcom-msm8974-samsung-hlte.dtb.new
+          sync
+          mv -f /cache/extlinux/zImage_mainline_native.new /cache/extlinux/zImage_mainline_native || exit 1
+          mv -f /cache/extlinux/qcom-msm8974-samsung-hlte.dtb.new /cache/extlinux/qcom-msm8974-samsung-hlte.dtb || exit 1
           if [ ! -f /cache/extlinux/extlinux.conf ]; then
               ui_print "-> Installing default /cache/extlinux/extlinux.conf..."
-              unzip -p "$ZIPFILE" boot/extlinux.conf > /cache/extlinux/extlinux.conf || exit 1
+              unzip -p "$ZIPFILE" boot/extlinux.conf > /cache/extlinux/extlinux.conf.new || exit 1
+              chmod 0644 /cache/extlinux/extlinux.conf.new
+              sync
+              mv -f /cache/extlinux/extlinux.conf.new /cache/extlinux/extlinux.conf || exit 1
           fi
-          chmod 0644 /cache/extlinux/zImage_mainline_native /cache/extlinux/qcom-msm8974-samsung-hlte.dtb
           sync
           set_progress 1.0
           ui_print "-> Kernel updated cleanly! Ready to reboot."

@@ -1292,3 +1292,12 @@
 		};
 	};
 };
+
+&imem {
+	reboot-mode {
+		mode-bootloader = <0x77665500>;
+		mode-normal = <0x77665501>;
+		mode-recovery = <0x77665502>;
+		mode-download = <0x12345671>;
+	};
+};
