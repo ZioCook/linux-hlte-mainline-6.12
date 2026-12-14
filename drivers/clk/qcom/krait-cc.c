@@ -478,6 +478,16 @@ static struct notifier_block krait_l2_nb = {
 static int krait_cc_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	struct regulator *l2_reg = NULL;
+
+	if (of_machine_is_compatible("qcom,msm8974")) {
+		l2_reg = devm_regulator_get_optional(dev, "l2");
+		if (IS_ERR(l2_reg)) {
+			if (PTR_ERR(l2_reg) == -EPROBE_DEFER)
+				return -EPROBE_DEFER;
+			l2_reg = NULL;
+		}
+	}
 	unsigned long cur_rate, aux_rate;
 	int cpu;
 	struct clk_hw *mux, *l2_pri_mux;
@@ -567,7 +577,7 @@ static int krait_cc_probe(struct platform_device *pdev)
 		unsigned int cpu, init_lvl = 6;
 		struct clk *l2_aux, *l2_sec;
 
-		/* Park krait_l2_sec_mux on acpu_l2_aux (600 MHz GPLL0) instead of qsb (1 Hz) */
+		/* Park krait_l2_sec_mux on acpu_l2_aux (600 MHz) and krait0..3_sec_mux on acpu_aux (300 MHz) */
 		l2_aux = __clk_lookup("acpu_l2_aux");
 		l2_sec = __clk_lookup("krait_l2_sec_mux");
 		if (l2_aux) {
@@ -576,6 +586,21 @@ static int krait_cc_probe(struct platform_device *pdev)
 			if (l2_sec)
 				clk_set_parent(l2_sec, l2_aux);
 		}
+		{
+			struct clk *cpu_aux = __clk_lookup("acpu_aux");
+			static const char *const cpu_sec_names[4] = {
+				"krait0_sec_mux", "krait1_sec_mux",
+				"krait2_sec_mux", "krait3_sec_mux",
+			};
+			if (cpu_aux) {
+				clk_prepare_enable(cpu_aux);
+				for (cpu = 0; cpu < 4; cpu++) {
+					struct clk *csec = __clk_lookup(cpu_sec_names[cpu]);
+					if (csec)
+						clk_set_parent(csec, cpu_aux);
+				}
+			}
+		}
 
 		krait_l2_clk = clks[l2_mux];
 		krait_l2_dev = dev;
@@ -583,14 +608,13 @@ static int krait_cc_probe(struct platform_device *pdev)
 		for (cpu = 0; cpu < 4; cpu++)
 			krait_cpu_khz[cpu] = clk_get_rate(clks[cpu]) / 1000;
 
-		krait_l2_reg = devm_regulator_get_optional(dev, "l2");
-		if (IS_ERR(krait_l2_reg))
-			krait_l2_reg = NULL;
-		else {
+		krait_l2_reg = l2_reg;
+		if (krait_l2_reg) {
 			int init_uv = (krait_cur_l2_khz <= 729600) ? 805000 : 995000;
 			if (!regulator_set_voltage(krait_l2_reg, init_uv, KRAIT_L2_MAX_UV))
 				krait_cur_uv = init_uv;
-			regulator_enable(krait_l2_reg);
+			if (regulator_enable(krait_l2_reg))
+				dev_warn(dev, "krait-cc: failed to enable l2-supply\n");
 		}
 
 		if (dev->pm_domain) {
