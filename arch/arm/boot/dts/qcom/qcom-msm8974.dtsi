@@ -2967,12 +2967,12 @@
 
 			trips {
 				cpu_alert0: trip0 {
-					temperature = <80000>;
+					temperature = <84000>;
 					hysteresis = <2000>;
 					type = "passive";
 				};
 				cpu_alert0_high: trip1 {
-					temperature = <88000>;
+					temperature = <92000>;
 					hysteresis = <2000>;
 					type = "passive";
 				};
@@ -3003,12 +3003,12 @@
 
 			trips {
 				cpu_alert1: trip0 {
-					temperature = <80000>;
+					temperature = <84000>;
 					hysteresis = <2000>;
 					type = "passive";
 				};
 				cpu_alert1_high: trip1 {
-					temperature = <88000>;
+					temperature = <92000>;
 					hysteresis = <2000>;
 					type = "passive";
 				};
@@ -3039,12 +3039,12 @@
 
 			trips {
 				cpu_alert2: trip0 {
-					temperature = <80000>;
+					temperature = <84000>;
 					hysteresis = <2000>;
 					type = "passive";
 				};
 				cpu_alert2_high: trip1 {
-					temperature = <88000>;
+					temperature = <92000>;
 					hysteresis = <2000>;
 					type = "passive";
 				};
@@ -3075,12 +3075,12 @@
 
 			trips {
 				cpu_alert3: trip0 {
-					temperature = <80000>;
+					temperature = <84000>;
 					hysteresis = <2000>;
 					type = "passive";
 				};
 				cpu_alert3_high: trip1 {
-					temperature = <88000>;
+					temperature = <92000>;
 					hysteresis = <2000>;
 					type = "passive";
 				};
