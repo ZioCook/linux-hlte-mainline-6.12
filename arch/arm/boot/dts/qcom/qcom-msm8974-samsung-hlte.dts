@@ -348,6 +348,10 @@
 	status = "okay";
 };
 
+&kraitcc {
+	l2-supply = <&pm8841_s5>;
+};
+
 &CPU0 {
 	cpu-supply = <&pm8841_s5>;
 };
