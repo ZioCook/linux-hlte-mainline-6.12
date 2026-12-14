@@ -42,10 +42,12 @@ jobs:
       - name: Restore ccache
         uses: actions/cache@v6
         with:
-          path: ~/.ccache
-          key: ccache-hlte-${{ runner.os }}-${{ steps.meta.outputs.variant }}-${{ github.sha }}
+          path: ~/.cache/ccache
+          key: ccache-hlte-${{ runner.os }}-${{ steps.meta.outputs.variant }}-
+            ccache-hlte-${{ runner.os }}-${{ github.sha }}
           restore-keys: |
             ccache-hlte-${{ runner.os }}-${{ steps.meta.outputs.variant }}-
+            ccache-hlte-${{ runner.os }}-
 
       - name: Install LLVM/Clang 23 toolchain, ccache and build dependencies
         run: |
@@ -62,7 +64,11 @@ jobs:
           clang-23 --version
           ld.lld-23 --version
 
+          ccache --set-config=cache_dir="$HOME/.cache/ccache"
           ccache --set-config=max_size=500M
+          ccache --set-config=base_dir="$GITHUB_WORKSPACE"
+          ccache --set-config=hash_dir=false
+          ccache --set-config=sloppiness=file_macro,time_macros,include_file_mtime,include_file_ctime
           ccache --set-config=compression=true
           ccache --set-config=compiler_check=content
           ccache --set-config=sloppiness=file_macro,time_macros,include_file_mtime,include_file_ctime
