@@ -596,12 +596,16 @@ static int krait_cc_probe(struct platform_device *pdev)
 			};
 			if (cpu_aux) {
 				clk_prepare_enable(cpu_aux);
-				if (l2_sec)
+				if (l2_sec) {
+					clk_prepare_enable(l2_sec);
 					clk_set_parent(l2_sec, cpu_aux);
+				}
 				for (cpu = 0; cpu < 4; cpu++) {
 					struct clk *csec = __clk_lookup(cpu_sec_names[cpu]);
-					if (csec)
+					if (csec) {
+						clk_prepare_enable(csec);
 						clk_set_parent(csec, cpu_aux);
+					}
 				}
 			}
 		}
