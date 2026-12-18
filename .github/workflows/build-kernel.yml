@@ -43,8 +43,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cache/ccache
-          key: ccache-hlte-${{ runner.os }}-${{ steps.meta.outputs.variant }}-
-            ccache-hlte-${{ runner.os }}-${{ github.sha }}
+          key: ccache-hlte-${{ runner.os }}-${{ steps.meta.outputs.variant }}-${{ github.sha }}
           restore-keys: |
             ccache-hlte-${{ runner.os }}-${{ steps.meta.outputs.variant }}-
             ccache-hlte-${{ runner.os }}-
@@ -68,10 +67,9 @@ jobs:
           ccache --set-config=max_size=500M
           ccache --set-config=base_dir="$GITHUB_WORKSPACE"
           ccache --set-config=hash_dir=false
-          ccache --set-config=sloppiness=file_macro,time_macros,include_file_mtime,include_file_ctime
+          ccache --set-config=sloppiness=file_macro,time_macros,include_file_mtime,include_file_ctime,random_seed
           ccache --set-config=compression=true
-          ccache --set-config=compiler_check=content
-          ccache --set-config=sloppiness=file_macro,time_macros,include_file_mtime,include_file_ctime
+          ccache --set-config=compiler_check=string:clang-23.1
           ccache -z
 
       - name: Prepare trampoline initramfs (busybox-static armhf)
@@ -167,6 +165,9 @@ jobs:
           # Verify DTB with W=1
           make O=out ARCH=arm LLVM=-23 LLVM_IAS=1 W=1 qcom/qcom-msm8974-samsung-hlte.dtb
 
+          export KBUILD_BUILD_TIMESTAMP="1970-01-01"
+          export KBUILD_BUILD_USER="hlte"
+          export KBUILD_BUILD_HOST="ci"
           # Build zImage with LLVM/Clang 23 + ccache
           make O=out -j"$(nproc)" ARCH=arm LLVM=-23 LLVM_IAS=1 \
             CC="ccache clang-23" KCFLAGS="-mcpu=krait -mtune=krait" \
