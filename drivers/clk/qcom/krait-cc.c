@@ -353,7 +353,8 @@ static struct clk *krait_l2_clk;
 static struct device *krait_l2_dev;
 static struct regulator *krait_l2_reg;
 static DEFINE_MUTEX(krait_l2_lock);
-static unsigned int krait_cpu_khz[4];
+static unsigned int krait_cpu_active[4];
+static unsigned int krait_cpu_floor[4];
 static unsigned int krait_cur_l2_khz;
 static unsigned int krait_cur_lvl;
 static int krait_cur_uv;
@@ -386,15 +387,27 @@ static void krait_l2_map(unsigned int max_cpu_khz, unsigned int *l2_khz,
 	}
 }
 
+static unsigned int krait_max_khz_locked(const unsigned int arr[4])
+{
+	unsigned int cpu, max_cpu = 0;
+
+	for (cpu = 0; cpu < 4; cpu++) {
+		if (cpu_online(cpu) && arr[cpu] > max_cpu)
+			max_cpu = arr[cpu];
+	}
+	return max_cpu;
+}
+
 static void krait_l2_apply_locked(unsigned int target_l2, unsigned int target_lvl,
 				  int target_uv)
 {
+	/* Raise VDDCX_AO first whenever active CPU or target L2 needs a higher corner */
+	if (krait_l2_dev && krait_l2_dev->pm_domain && target_lvl > krait_cur_lvl) {
+		if (!dev_pm_genpd_set_performance_state(krait_l2_dev, target_lvl))
+			krait_cur_lvl = target_lvl;
+	}
+
 	if (target_l2 > krait_cur_l2_khz) {
-		if (krait_l2_dev && krait_l2_dev->pm_domain &&
-		    target_lvl > krait_cur_lvl) {
-			if (!dev_pm_genpd_set_performance_state(krait_l2_dev, target_lvl))
-				krait_cur_lvl = target_lvl;
-		}
 		if (krait_l2_reg && target_uv > krait_cur_uv) {
 			if (!regulator_set_voltage(krait_l2_reg, target_uv, KRAIT_L2_MAX_UV))
 				krait_cur_uv = target_uv;
@@ -408,62 +421,67 @@ static void krait_l2_apply_locked(unsigned int target_l2, unsigned int target_lv
 				if (!regulator_set_voltage(krait_l2_reg, target_uv, KRAIT_L2_MAX_UV))
 					krait_cur_uv = target_uv;
 			}
-			if (krait_l2_dev && krait_l2_dev->pm_domain &&
-			    target_lvl != krait_cur_lvl) {
-				if (!dev_pm_genpd_set_performance_state(krait_l2_dev, target_lvl))
-					krait_cur_lvl = target_lvl;
-			}
 		}
-	} else {
-		if (krait_l2_reg && target_uv != krait_cur_uv) {
-			if (!regulator_set_voltage(krait_l2_reg, target_uv, KRAIT_L2_MAX_UV))
-				krait_cur_uv = target_uv;
-		}
-		if (krait_l2_dev && krait_l2_dev->pm_domain &&
-		    target_lvl != krait_cur_lvl) {
-			if (!dev_pm_genpd_set_performance_state(krait_l2_dev, target_lvl))
-				krait_cur_lvl = target_lvl;
-		}
+	} else if (krait_l2_reg && target_uv != krait_cur_uv) {
+		if (!regulator_set_voltage(krait_l2_reg, target_uv, KRAIT_L2_MAX_UV))
+			krait_cur_uv = target_uv;
 	}
-}
 
-static unsigned int krait_max_cpu_khz_locked(void)
-{
-	unsigned int cpu, max_cpu = 0;
-
-	for (cpu = 0; cpu < 4; cpu++) {
-		if (cpu_online(cpu) && krait_cpu_khz[cpu] > max_cpu)
-			max_cpu = krait_cpu_khz[cpu];
+	/* Lower VDDCX_AO only after both L2 (if lowered cleanly) and active CPUs allow it */
+	if (krait_l2_dev && krait_l2_dev->pm_domain &&
+	    target_lvl < krait_cur_lvl && krait_cur_l2_khz <= target_l2) {
+		if (!dev_pm_genpd_set_performance_state(krait_l2_dev, target_lvl))
+			krait_cur_lvl = target_lvl;
 	}
-	return max_cpu;
 }
 
 static int krait_l2_cpufreq_notifier(struct notifier_block *nb,
 				     unsigned long val, void *data)
 {
 	struct cpufreq_freqs *freqs = data;
-	unsigned int cpu, target_l2, target_lvl;
-	int target_uv;
+	unsigned int cpu, max_active, max_floor;
+	unsigned int target_l2, dummy_l2, target_lvl, l2_lvl;
+	int target_uv, dummy_uv;
 
 	if (!krait_l2_clk || !freqs || !freqs->policy)
 		return NOTIFY_OK;
 
 	mutex_lock(&krait_l2_lock);
 
-	if (val == CPUFREQ_PRECHANGE && freqs->new < freqs->old) {
+	if (val == CPUFREQ_PRECHANGE) {
 		for_each_cpu(cpu, freqs->policy->cpus) {
-			if (cpu < 4)
-				krait_cpu_khz[cpu] = freqs->new;
+			if (cpu < 4) {
+				krait_cpu_active[cpu] = max(freqs->old, freqs->new);
+				krait_cpu_floor[cpu] = freqs->new;
+			}
 		}
-		krait_l2_map(krait_max_cpu_khz_locked(), &target_l2, &target_lvl, &target_uv);
-		if (target_l2 < krait_cur_l2_khz)
+		max_active = krait_max_khz_locked(krait_cpu_active);
+		max_floor = krait_max_khz_locked(krait_cpu_floor);
+
+		krait_l2_map(max_active, &dummy_l2, &target_lvl, &dummy_uv);
+		krait_l2_map(max_floor, &target_l2, &l2_lvl, &target_uv);
+		target_lvl = max(target_lvl, l2_lvl);
+
+		if (freqs->new < freqs->old && target_l2 < krait_cur_l2_khz) {
+			/* Scale L2/s5 down before CPU drops, keeping cx_ao >= active CPU */
 			krait_l2_apply_locked(target_l2, target_lvl, target_uv);
+		} else {
+			/* Scaling up: raise cx_ao (and s5 if needed) BEFORE CPU raises rate */
+			krait_l2_apply_locked(krait_cur_l2_khz, target_lvl,
+					      max(krait_cur_uv, target_uv));
+		}
 	} else if (val == CPUFREQ_POSTCHANGE) {
 		for_each_cpu(cpu, freqs->policy->cpus) {
-			if (cpu < 4)
-				krait_cpu_khz[cpu] = freqs->new;
+			if (cpu < 4) {
+				krait_cpu_active[cpu] = freqs->new;
+				krait_cpu_floor[cpu] = freqs->new;
+			}
 		}
-		krait_l2_map(krait_max_cpu_khz_locked(), &target_l2, &target_lvl, &target_uv);
+		max_active = krait_max_khz_locked(krait_cpu_active);
+		max_floor = krait_max_khz_locked(krait_cpu_floor);
+		krait_l2_map(max_active, &dummy_l2, &target_lvl, &dummy_uv);
+		krait_l2_map(max_floor, &target_l2, &l2_lvl, &target_uv);
+		target_lvl = max(target_lvl, l2_lvl);
 		krait_l2_apply_locked(target_l2, target_lvl, target_uv);
 	}
 
@@ -613,24 +631,36 @@ static int krait_cc_probe(struct platform_device *pdev)
 		krait_l2_clk = clks[l2_mux];
 		krait_l2_dev = dev;
 		krait_cur_l2_khz = clk_get_rate(krait_l2_clk) / 1000;
-		for (cpu = 0; cpu < 4; cpu++)
-			krait_cpu_khz[cpu] = clk_get_rate(clks[cpu]) / 1000;
+		{
+			unsigned int max_boot_khz = krait_cur_l2_khz;
+			unsigned int dummy_l2;
+			int init_uv, dummy_uv;
 
-		krait_l2_reg = l2_reg;
-		if (krait_l2_reg) {
-			int init_uv = (krait_cur_l2_khz <= 729600) ? 805000 : 995000;
-			if (!regulator_set_voltage(krait_l2_reg, init_uv, KRAIT_L2_MAX_UV))
-				krait_cur_uv = init_uv;
-			if (regulator_enable(krait_l2_reg))
-				dev_warn(dev, "krait-cc: failed to enable l2-supply\n");
-		}
+			for (cpu = 0; cpu < 4; cpu++) {
+				unsigned int r = clk_get_rate(clks[cpu]) / 1000;
 
-		if (dev->pm_domain) {
-			pm_runtime_enable(dev);
-			pm_runtime_get_sync(dev);
-			init_lvl = (krait_cur_l2_khz <= 729600) ? 4 : 6;
-			if (!dev_pm_genpd_set_performance_state(dev, init_lvl))
-				krait_cur_lvl = init_lvl;
+				krait_cpu_active[cpu] = r;
+				krait_cpu_floor[cpu] = r;
+				if (cpu_online(cpu) && r > max_boot_khz)
+					max_boot_khz = r;
+			}
+
+			krait_l2_map(krait_cur_l2_khz, &dummy_l2, &init_lvl, &init_uv);
+			krait_l2_reg = l2_reg;
+			if (krait_l2_reg) {
+				if (!regulator_set_voltage(krait_l2_reg, init_uv, KRAIT_L2_MAX_UV))
+					krait_cur_uv = init_uv;
+				if (regulator_enable(krait_l2_reg))
+					dev_warn(dev, "krait-cc: failed to enable l2-supply\n");
+			}
+
+			krait_l2_map(max_boot_khz, &dummy_l2, &init_lvl, &dummy_uv);
+			if (dev->pm_domain) {
+				pm_runtime_enable(dev);
+				pm_runtime_get_sync(dev);
+				if (!dev_pm_genpd_set_performance_state(dev, init_lvl))
+					krait_cur_lvl = init_lvl;
+			}
 		}
 
 		cpufreq_register_notifier(&krait_l2_nb, CPUFREQ_TRANSITION_NOTIFIER);
