@@ -826,7 +826,7 @@ static void mdp5_crtc_atomic_flush(struct drm_crtc *crtc,
 	 * This is safe because no pp_done will happen before SW trigger
 	 * in command mode.
 	 */
-	if (mdp5_cstate->cmd_mode) {
+	if (mdp5_cstate->cmd_mode && crtc->state->active) {
 		msm_cmd_sync_mdp_wait(crtc->dev->dev_private);
 		request_pp_done_pending(crtc);
 	}
@@ -1222,6 +1222,9 @@ static void mdp5_crtc_wait_for_pp_done(struct drm_crtc *crtc)
 	struct mdp5_crtc *mdp5_crtc = to_mdp5_crtc(crtc);
 	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(crtc->state);
 	int ret;
+
+	if (!crtc->state->active || !mdp5_cstate->ctl)
+		return;
 
 	ret = wait_for_completion_timeout(&mdp5_crtc->pp_completion,
 						msecs_to_jiffies(50));
