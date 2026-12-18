@@ -10,3 +10,5 @@ zram-$(CONFIG_ZRAM_BACKEND_DEFLATE)	+= backend_deflate.o
 zram-$(CONFIG_ZRAM_BACKEND_842)		+= backend_842.o
 
 obj-$(CONFIG_ZRAM)	+=	zram.o
+CFLAGS_zram_drv.o += -O3
+CFLAGS_backend_lz4.o += -O3

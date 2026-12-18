@@ -130,3 +130,7 @@ obj-$(CONFIG_EROFS_FS)		+= erofs/
 obj-$(CONFIG_VBOXSF_FS)		+= vboxsf/
 obj-$(CONFIG_ZONEFS_FS)		+= zonefs/
 obj-$(CONFIG_BPF_LSM)		+= bpf_fs_kfuncs.o
+CFLAGS_dcache.o += -O3
+CFLAGS_read_write.o += -O3
+CFLAGS_eventpoll.o += -O3
+CFLAGS_pipe.o += -O3

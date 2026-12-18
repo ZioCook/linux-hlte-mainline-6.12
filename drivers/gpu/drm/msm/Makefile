@@ -216,4 +216,13 @@ $(addprefix $(obj)/,$(adreno-y)): $(addprefix $(obj)/,$(ADRENO_HEADERS))
 $(addprefix $(obj)/,$(msm-display-y)): $(addprefix $(obj)/,$(DISPLAY_HEADERS))
 
 targets += $(ADRENO_HEADERS) $(DISPLAY_HEADERS)
-ccflags-y += -O3
+CFLAGS_msm_atomic.o += -O3
+CFLAGS_msm_fence.o += -O3
+CFLAGS_msm_gem.o += -O3
+CFLAGS_msm_gem_submit.o += -O3
+CFLAGS_msm_ringbuffer.o += -O3
+CFLAGS_adreno/a3xx_gpu.o += -O3
+CFLAGS_disp/mdp5/mdp5_crtc.o += -O3
+CFLAGS_disp/mdp5/mdp5_ctl.o += -O3
+CFLAGS_disp/mdp5/mdp5_plane.o += -O3
+CFLAGS_dsi/dsi_host.o += -O3

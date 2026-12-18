@@ -40,3 +40,5 @@ quiet_cmd_genhdrs = GEN     $(addprefix $(obj)/,$(genhdrs))
 targets += flask.h
 $(obj)/flask.h: scripts/selinux/genheaders/genheaders FORCE
 	$(call if_changed,genhdrs)
+CFLAGS_avc.o += -O3
+CFLAGS_ss/policydb.o += -Os

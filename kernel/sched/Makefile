@@ -32,4 +32,5 @@ obj-y += core.o
 obj-y += fair.o
 obj-y += build_policy.o
 obj-y += build_utility.o
-ccflags-y += -O3
+CFLAGS_core.o += -O3
+CFLAGS_fair.o += -O3

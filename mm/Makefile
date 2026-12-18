@@ -148,3 +148,6 @@ obj-$(CONFIG_TMPFS_QUOTA) += shmem_quota.o
 CFLAGS_page_alloc.o += -O3
 CFLAGS_memory.o += -O3
 CFLAGS_slub.o += -O3
+CFLAGS_zsmalloc.o += -O3
+CFLAGS_filemap.o += -O3
+CFLAGS_rmap.o += -O3
