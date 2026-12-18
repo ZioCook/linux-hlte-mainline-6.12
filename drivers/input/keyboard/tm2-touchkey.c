@@ -289,6 +289,14 @@ static void tm2_touchkey_power_disable(void *data)
 			       touchkey->regulators);
 }
 
+static void tm2_touchkey_devm_power_disable(void *data)
+{
+	struct tm2_touchkey_data *touchkey = data;
+
+	if (!touchkey->suspended)
+		tm2_touchkey_power_disable(touchkey);
+}
+
 static irqreturn_t tm2_touchkey_irq_handler(int irq, void *devid)
 {
 	struct tm2_touchkey_data *touchkey = devid;
@@ -402,7 +410,7 @@ static int tm2_touchkey_probe(struct i2c_client *client)
 	}
 
 	error = devm_add_action_or_reset(&client->dev,
-					 tm2_touchkey_power_disable, touchkey);
+					 tm2_touchkey_devm_power_disable, touchkey);
 	if (error) {
 		dev_err(&client->dev,
 			"failed to install poweroff handler: %d\n", error);

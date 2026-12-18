@@ -175,6 +175,10 @@ jobs:
 
       - name: Build stripped recovery kernel (vanilla branch only)
         if: steps.meta.outputs.variant == 'vanilla'
+        env:
+          KBUILD_BUILD_TIMESTAMP: "1970-01-01"
+          KBUILD_BUILD_USER: "hlte"
+          KBUILD_BUILD_HOST: "ci"
         run: |
           mkdir -p out_rec
           make O=out_rec ARCH=arm LLVM=-23 LLVM_IAS=1 hlte_mainline_defconfig
@@ -286,8 +290,13 @@ jobs:
                       [ -f "/cache/extlinux/$f" ] && cp -a "/cache/extlinux/$f" /tmp/extlinux_bak/ 2>/dev/null || true
                   done
               fi
-              umount /cache 2>/dev/null || umount -l /cache 2>/dev/null || true
-              umount "$CACHE_DEV" 2>/dev/null || true
+              if mount | grep -q " on /cache "; then
+                  if ! umount /cache 2>/dev/null; then
+                      ui_print "ERROR: /cache is busy and cannot be unmounted safely!"
+                      ui_print "Please unmount /cache in recovery or flash via ADB sideload."
+                      exit 1
+                  fi
+              fi
               MKE2FS_BIN=""
               for b in mke2fs /system/bin/mke2fs /sbin/mke2fs /usr/sbin/mke2fs; do
                   if command -v "$b" >/dev/null 2>&1 || [ -x "$b" ]; then MKE2FS_BIN="$b"; break; fi

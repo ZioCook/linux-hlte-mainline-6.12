@@ -387,6 +387,19 @@ static void krait_l2_map(unsigned int max_cpu_khz, unsigned int *l2_khz,
 	}
 }
 
+static int krait_l2_khz_to_uv(unsigned int l2_khz)
+{
+	if (l2_khz <= 576000)
+		return 785000;
+	if (l2_khz <= 729600)
+		return 805000;
+	if (l2_khz <= 1036800)
+		return 845000;
+	if (l2_khz <= 1497600)
+		return 910000;
+	return 995000;
+}
+
 static unsigned int krait_max_khz_locked(const unsigned int arr[4])
 {
 	unsigned int cpu, max_cpu = 0;
@@ -593,18 +606,13 @@ static int krait_cc_probe(struct platform_device *pdev)
 
 	if (of_machine_is_compatible("qcom,msm8974")) {
 		unsigned int cpu, init_lvl = 6;
-		struct clk *l2_aux, *l2_sec;
+		struct clk *l2_sec;
 
 		/*
 		 * On MSM8974 (unique_aux=false), all 5 sec_muxes (krait0..3 + l2) have
 		 * parents [qsb (1 Hz), acpu_aux (300 MHz)]. Park all 5 on acpu_aux so
 		 * qsb is never used during HFPLL rate changes.
 		 */
-		l2_aux = __clk_lookup("acpu_l2_aux");
-		if (l2_aux) {
-			clk_set_rate(l2_aux, 600000000);
-			clk_prepare_enable(l2_aux);
-		}
 		l2_sec = __clk_lookup("krait_l2_sec_mux");
 		{
 			struct clk *cpu_aux = __clk_lookup("acpu_aux");
@@ -645,21 +653,22 @@ static int krait_cc_probe(struct platform_device *pdev)
 					max_boot_khz = r;
 			}
 
-			krait_l2_map(krait_cur_l2_khz, &dummy_l2, &init_lvl, &init_uv);
+			krait_l2_map(max_boot_khz, &dummy_l2, &init_lvl, &dummy_uv);
+			init_uv = max(dummy_uv, krait_l2_khz_to_uv(krait_cur_l2_khz));
+
+			if (dev->pm_domain) {
+				pm_runtime_enable(dev);
+				pm_runtime_get_sync(dev);
+				if (!dev_pm_genpd_set_performance_state(dev, init_lvl))
+					krait_cur_lvl = init_lvl;
+			}
+
 			krait_l2_reg = l2_reg;
 			if (krait_l2_reg) {
 				if (!regulator_set_voltage(krait_l2_reg, init_uv, KRAIT_L2_MAX_UV))
 					krait_cur_uv = init_uv;
 				if (regulator_enable(krait_l2_reg))
 					dev_warn(dev, "krait-cc: failed to enable l2-supply\n");
-			}
-
-			krait_l2_map(max_boot_khz, &dummy_l2, &init_lvl, &dummy_uv);
-			if (dev->pm_domain) {
-				pm_runtime_enable(dev);
-				pm_runtime_get_sync(dev);
-				if (!dev_pm_genpd_set_performance_state(dev, init_lvl))
-					krait_cur_lvl = init_lvl;
 			}
 		}
 
