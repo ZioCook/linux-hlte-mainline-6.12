@@ -225,6 +225,11 @@ jobs:
           label hlte-erofs-native
             linux zImage_mainline_native
             fdt qcom-msm8974-samsung-hlte.dtb
+            append loglevel=3 androidboot.hardware=qcom androidboot.selinux=permissive firmware_class.path=/vendor/firmware clk_ignore_unused cpuidle.governor=teo
+
+          label hlte-erofs-safe
+            linux zImage_mainline_native
+            fdt qcom-msm8974-samsung-hlte.dtb
             append loglevel=3 androidboot.hardware=qcom androidboot.selinux=permissive firmware_class.path=/vendor/firmware clk_ignore_unused pd_ignore_unused cpuidle.governor=teo
 
           label hlte-recovery
@@ -247,14 +252,65 @@ jobs:
           ui_print "================================================"
           set_progress 0.1
 
-          mkdir -p /cache
-          if ! grep -q ' /cache ' /proc/mounts; then
-              mount /cache 2>/dev/null || \
-              mount -t ext4 /dev/block/platform/soc/f9824900.mmc/by-name/cache /cache 2>/dev/null || \
-              mount -t ext4 /dev/block/platform/msm_sdcc.1/by-name/cache /cache 2>/dev/null || \
-              mount -t ext4 /dev/block/bootdevice/by-name/cache /cache 2>/dev/null || true
+          CACHE_DEV=""
+          for p in \
+              /dev/block/platform/soc/f9824900.mmc/by-name/cache \
+              /dev/block/platform/msm_sdcc.1/by-name/cache \
+              /dev/block/bootdevice/by-name/cache \
+              /dev/block/mmcblk0p24; do
+              if [ -e "$p" ]; then CACHE_DEV="$p"; break; fi
+          done
+          [ -z "$CACHE_DEV" ] && { ui_print "ERROR: Cannot find cache partition!"; exit 1; }
+
+          # lk2nd lib/fs/ext2 only mounts pure ext2 (magic=0xef53, incompat&~0x12==0, ro_compat&~0x03==0)
+          MAGIC=$(dd if="$CACHE_DEV" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx2 | tr -d ' \n\r\t')
+          INCOMPAT=$(dd if="$CACHE_DEV" bs=1 skip=1120 count=4 2>/dev/null | od -An -tx4 | tr -d ' \n\r\t')
+          ROCOMPAT=$(dd if="$CACHE_DEV" bs=1 skip=1124 count=4 2>/dev/null | od -An -tx4 | tr -d ' \n\r\t')
+          NEED_EXT2=1
+          if [ "$MAGIC" = "ef53" ] && [ -n "$INCOMPAT" ] && [ -n "$ROCOMPAT" ]; then
+              INC_BAD=$(( 0x$INCOMPAT & ~0x12 ))
+              RO_BAD=$(( 0x$ROCOMPAT & ~0x03 ))
+              if [ "$INC_BAD" -eq 0 ] && [ "$RO_BAD" -eq 0 ]; then
+                  NEED_EXT2=0
+              fi
           fi
-          grep -q ' /cache ' /proc/mounts || { ui_print "ERROR: Failed to mount /cache!"; exit 1; }
+
+          mkdir -p /cache
+          if [ "$NEED_EXT2" -eq 1 ]; then
+              ui_print "-> /cache is not lk2nd-compatible ext2 (ro=0x$ROCOMPAT inc=0x$INCOMPAT)"
+              ui_print "-> Converting /cache to lk2nd-compatible ext2..."
+              rm -rf /tmp/extlinux_bak
+              if grep -q ' /cache ' /proc/mounts || mount "$CACHE_DEV" /cache 2>/dev/null || mount -t ext4 "$CACHE_DEV" /cache 2>/dev/null; then
+                  mkdir -p /tmp/extlinux_bak
+                  for f in extlinux.conf zImage_recovery_kernel recovery-ramdisk.cpio.gz; do
+                      [ -f "/cache/extlinux/$f" ] && cp -a "/cache/extlinux/$f" /tmp/extlinux_bak/ 2>/dev/null || true
+                  done
+              fi
+              umount /cache 2>/dev/null || umount -l /cache 2>/dev/null || true
+              umount "$CACHE_DEV" 2>/dev/null || true
+              MKE2FS_BIN=""
+              for b in mke2fs /system/bin/mke2fs /sbin/mke2fs /usr/sbin/mke2fs; do
+                  if command -v "$b" >/dev/null 2>&1 || [ -x "$b" ]; then MKE2FS_BIN="$b"; break; fi
+              done
+              [ -z "$MKE2FS_BIN" ] && { ui_print "ERROR: mke2fs not found! Format /cache as EXT2 manually."; exit 1; }
+              "$MKE2FS_BIN" -t ext2 -F -O ^has_journal,^ext_attr,^resize_inode,^dir_index,sparse_super,large_file,filetype "$CACHE_DEV" || \
+              "$MKE2FS_BIN" -t ext2 -F -O sparse_super,large_file,filetype "$CACHE_DEV" || \
+              { ui_print "ERROR: Failed to format /cache as ext2!"; exit 1; }
+              sync
+              mount -t ext2 "$CACHE_DEV" /cache 2>/dev/null || mount -t ext4 "$CACHE_DEV" /cache 2>/dev/null || mount "$CACHE_DEV" /cache 2>/dev/null || true
+              grep -q ' /cache ' /proc/mounts || { ui_print "ERROR: Failed to mount new ext2 /cache!"; exit 1; }
+              mkdir -p /cache/extlinux
+              if [ -d /tmp/extlinux_bak ]; then
+                  cp -a /tmp/extlinux_bak/* /cache/extlinux/ 2>/dev/null || true
+                  rm -rf /tmp/extlinux_bak
+              fi
+              ui_print "-> /cache converted to ext2 cleanly!"
+          else
+              if ! grep -q ' /cache ' /proc/mounts; then
+                  mount -t ext2 "$CACHE_DEV" /cache 2>/dev/null || mount -t ext4 "$CACHE_DEV" /cache 2>/dev/null || mount "$CACHE_DEV" /cache 2>/dev/null || true
+              fi
+              grep -q ' /cache ' /proc/mounts || { ui_print "ERROR: Failed to mount /cache!"; exit 1; }
+          fi
 
           mkdir -p /cache/extlinux
           ui_print "-> Updating /cache/extlinux/zImage_mainline_native..."
