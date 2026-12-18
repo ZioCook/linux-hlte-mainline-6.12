@@ -32,7 +32,7 @@
 			gpios = <&pm8941_gpios 3 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_HOMEPAGE>;
 			wakeup-source;
-			debounce-interval = <15>;
+			debounce-interval = <5>;
 		};
 
 		key-volume-down {
@@ -1309,5 +1309,18 @@
 		mode-normal = <0x0>;
 		mode-recovery = <0x1>;
 		mode-bootloader = <0x2>;
+	};
+};
+
+&reserved_memory {
+	ramoops@3e8e0000 {
+		compatible = "ramoops";
+		reg = <0x3e8e0000 0x200000>;
+
+		console-size = <0x100000>;
+		record-size = <0x10000>;
+		ftrace-size = <0x10000>;
+		pmsg-size = <0x80000>;
+		ecc-size = <8>;
 	};
 };
