@@ -290,7 +290,7 @@ jobs:
                       [ -f "/cache/extlinux/$f" ] && cp -a "/cache/extlinux/$f" /tmp/extlinux_bak/ 2>/dev/null || true
                   done
               fi
-              if mount | grep -q " on /cache "; then
+              if grep -q ' /cache ' /proc/mounts; then
                   if ! umount /cache 2>/dev/null; then
                       ui_print "ERROR: /cache is busy and cannot be unmounted safely!"
                       ui_print "Please unmount /cache in recovery or flash via ADB sideload."
