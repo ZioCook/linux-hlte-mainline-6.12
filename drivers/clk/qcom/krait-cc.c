@@ -153,7 +153,7 @@ krait_add_sec_mux(struct device *dev, int id, const char *s,
 	struct krait_mux_clk *mux;
 	static struct clk_parent_data sec_mux_list[2] = {
 		{ .name = "qsb", .fw_name = "qsb" },
-		{},
+		{ .index = -1 },
 	};
 	struct clk_init_data init = {
 		.parent_data = sec_mux_list,
