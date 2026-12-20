@@ -67,6 +67,7 @@ struct wcd9320_dai_data {
 	struct slim_stream_runtime *sruntime;
 	bool slim_started;
 	bool hw_rx_clk;
+	u32 active_port_mask;
 };
 
 struct wcd9320_reg_mask_val {
@@ -87,6 +88,9 @@ struct wcd9320_priv {
 	u32 mclk_rate;
 	struct gpio_desc *reset_gpio;
 	struct gpio_desc *mainmic_bias_gpio;
+	struct gpio_desc *earmic_bias_gpio;
+	bool ear_active;
+	int hph_active;
 	struct regulator_bulk_data supplies[7];
 	struct regulator *spkdrv_reg;
 
@@ -261,6 +265,10 @@ static const struct wcd9320_reg_mask_val wcd9320_init_vals[] = {
 	{ TAIKO_A_RX_COM_OCP_COUNT, 0xFF, 0xFF },
 	{ TAIKO_A_RX_HPH_L_TEST, 0x01, 0x01 },
 	{ TAIKO_A_RX_HPH_R_TEST, 0x01, 0x01 },
+	{ TAIKO_A_RX_HPH_CNP_WG_CTL, 0xFF, 0xDB },
+	{ TAIKO_A_RX_HPH_CNP_WG_TIME, 0xFF, 0x58 },
+	{ TAIKO_A_RX_HPH_BIAS_WG_OCP, 0xFF, 0x1A },
+	{ TAIKO_A_RX_HPH_CHOP_CTL, 0xFF, 0x24 },
 	{ TAIKO_A_RX_HPH_L_GAIN, 0x20, 0x20 },
 	{ TAIKO_A_RX_HPH_R_GAIN, 0x20, 0x20 },
 	{ TAIKO_A_RX_LINE_1_GAIN, 0x20, 0x20 },
@@ -311,6 +319,8 @@ static unsigned int tx_test_mode;
 module_param(tx_test_mode, uint, 0644);
 static unsigned int wire_lb;
 module_param(wire_lb, uint, 0644);
+static unsigned int clsh_static = 0;
+module_param(clsh_static, uint, 0644);
 
 static void wcd9320_enable_bg_clk(struct wcd9320_priv *wcd, bool enable)
 {
@@ -391,6 +401,43 @@ static void wcd9320_enable_bg_clk(struct wcd9320_priv *wcd, bool enable)
 	mutex_unlock(&wcd->clk_lock);
 }
 
+static void wcd9320_cfg_clsh_params(struct regmap *rm)
+{
+	static const u8 k_hph[] = { 0x11, 0x02, 0x9B, 0x02, 0x15, 0x01, 0x1C, 0x01 };
+	static const u8 k_ear[] = { 0x1B, 0x00, 0x2D, 0x00, 0x36, 0x00, 0x37, 0x00 };
+	int i;
+
+	/* Common Class-H parameters (from 3.4 wcd9xxx_cfg_clsh_param_common) */
+	regmap_update_bits(rm, WCD9XXX_A_CDC_CLSH_BUCK_NCP_VARS, 0x1F, 0x04);
+	regmap_write(rm, WCD9XXX_A_CDC_CLSH_B2_CTL, 0x35);
+	regmap_write(rm, WCD9XXX_A_CDC_CLSH_B3_CTL, 0x3B);
+
+	/* HPH parameters (16 ohm load) */
+	regmap_update_bits(rm, WCD9XXX_A_CDC_CLSH_V_PA_HD_HPH, 0x3F, 0x0D);
+	regmap_update_bits(rm, WCD9XXX_A_CDC_CLSH_V_PA_MIN_HPH, 0x3F, 0x1D);
+	regmap_update_bits(rm, WCD9XXX_A_CDC_CLSH_IDLE_HPH_THSD, 0x3F, 0x04);
+	regmap_update_bits(rm, WCD9XXX_A_CDC_CLSH_FCLKONLY_HPH_THSD, 0x1F, 0x0C);
+	regmap_write(rm, WCD9XXX_A_CDC_CLSH_I_PA_FACT_HPH_L, 0x46);
+	regmap_write(rm, WCD9XXX_A_CDC_CLSH_I_PA_FACT_HPH_U, 0x04);
+	regmap_write(rm, WCD9XXX_A_CDC_CLSH_K_ADDR, 0x00);
+	for (i = 0; i < ARRAY_SIZE(k_hph); i++)
+		regmap_write(rm, WCD9XXX_A_CDC_CLSH_K_DATA, k_hph[i]);
+
+	/* EAR parameters (10.7 ohm load) */
+	regmap_update_bits(rm, WCD9XXX_A_CDC_CLSH_V_PA_HD_EAR, 0x3F, 0x0D);
+	regmap_update_bits(rm, WCD9XXX_A_CDC_CLSH_V_PA_MIN_EAR, 0x3F, 0x3A);
+	regmap_update_bits(rm, WCD9XXX_A_CDC_CLSH_IDLE_EAR_THSD, 0x3F, 0x26);
+	regmap_update_bits(rm, WCD9XXX_A_CDC_CLSH_FCLKONLY_EAR_THSD, 0x3F, 0x2C);
+	regmap_write(rm, WCD9XXX_A_CDC_CLSH_I_PA_FACT_EAR_L, 0xA9);
+	regmap_write(rm, WCD9XXX_A_CDC_CLSH_I_PA_FACT_EAR_U, 0x07);
+	regmap_write(rm, WCD9XXX_A_CDC_CLSH_K_ADDR, 0x08);
+	for (i = 0; i < ARRAY_SIZE(k_ear); i++)
+		regmap_write(rm, WCD9XXX_A_CDC_CLSH_K_DATA, k_ear[i]);
+
+	/* Clear bit 7 (EAR) & bit 6 (HPH), set bit 5 (common) + bit 1 (ANC delay) + bit 0 (CLSH EN) */
+	regmap_update_bits(rm, TAIKO_A_CDC_CLSH_B1_CTL, 0xE3, 0x23);
+}
+
 static void wcd9320_buck_ncp_ctrl(struct wcd9320_priv *wcd, bool enable)
 {
 	struct regmap *rm = wcd->regmap;
@@ -399,10 +446,11 @@ static void wcd9320_buck_ncp_ctrl(struct wcd9320_priv *wcd, bool enable)
 		if (++wcd->buck_users == 1) {
 			regmap_update_bits(rm, WCD9XXX_A_BUCK_MODE_1, 0x80, 0x80);
 			regmap_update_bits(rm, WCD9XXX_A_BUCK_MODE_5, 0x02, 0x02);
-			regmap_write(rm, WCD9XXX_A_BUCK_MODE_4, 0xFC);
+			regmap_write(rm, WCD9XXX_A_BUCK_MODE_4, 0xFF);
 			regmap_update_bits(rm, WCD9XXX_A_BUCK_MODE_1, 0x04, 0x04);
 			regmap_update_bits(rm, WCD9XXX_A_BUCK_MODE_3, 0x0C, 0x00);
-			regmap_write(rm, TAIKO_A_CDC_CLSH_B1_CTL, 0xE4);
+			wcd9320_cfg_clsh_params(rm);
+			regmap_update_bits(rm, TAIKO_A_CDC_CLK_OTHR_CTL, 0x01, 0x01);
 			usleep_range(50, 80);
 		}
 		if (++wcd->ncp_users == 1) {
@@ -413,9 +461,31 @@ static void wcd9320_buck_ncp_ctrl(struct wcd9320_priv *wcd, bool enable)
 	} else {
 		if (wcd->ncp_users > 0 && --wcd->ncp_users == 0)
 			regmap_update_bits(rm, WCD9XXX_A_NCP_EN, 0x01, 0x00);
-		if (wcd->buck_users > 0 && --wcd->buck_users == 0)
+		if (wcd->buck_users > 0 && --wcd->buck_users == 0) {
+			regmap_write(rm, TAIKO_A_CDC_CLSH_B1_CTL, 0x00);
+			regmap_update_bits(rm, TAIKO_A_CDC_CLK_OTHR_CTL, 0x01, 0x00);
+			regmap_update_bits(rm, WCD9XXX_A_BUCK_MODE_3, 0x0C, 0x0C);
+			regmap_update_bits(rm, WCD9XXX_A_BUCK_MODE_5, 0x02, 0x00);
 			regmap_update_bits(rm, WCD9XXX_A_BUCK_MODE_1, 0x80, 0x00);
+		}
 	}
+}
+
+static void wcd9320_clsh_post_pa(struct wcd9320_priv *wcd)
+{
+	struct regmap *rm = wcd->regmap;
+
+	if (clsh_static || (wcd->ear_active && wcd->hph_active > 0)) {
+		regmap_write(rm, WCD9XXX_A_BUCK_MODE_5, 0x03);
+		regmap_write(rm, WCD9XXX_A_BUCK_MODE_4, 0xFF);
+		regmap_update_bits(rm, WCD9XXX_A_BUCK_MODE_3, 0x08, 0x00);
+		regmap_write(rm, WCD9XXX_A_NCP_STATIC, 0x38);
+		return;
+	}
+
+	regmap_update_bits(rm, WCD9XXX_A_BUCK_MODE_5, 0x02, 0x00);
+	regmap_update_bits(rm, WCD9XXX_A_NCP_STATIC, 0x20, 0x00);
+	regmap_update_bits(rm, WCD9XXX_A_BUCK_MODE_3, 0x0C, 0x0C);
 }
 
 /* TLV definitions */
@@ -853,10 +923,12 @@ static int wcd9320_ldo_h_event(struct snd_soc_dapm_widget *w,
 	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
 	struct wcd9320_priv *wcd = snd_soc_component_get_drvdata(comp);
 
-	if (event & SND_SOC_DAPM_PRE_PMU)
+	if (event & SND_SOC_DAPM_PRE_PMU) {
 		regmap_update_bits(wcd->regmap, TAIKO_A_LDO_H_MODE_1, 0x80, 0x80);
-	else if (event & SND_SOC_DAPM_POST_PMD)
+		usleep_range(1000, 1100);
+	} else if (event & SND_SOC_DAPM_POST_PMD) {
 		regmap_update_bits(wcd->regmap, TAIKO_A_LDO_H_MODE_1, 0x80, 0x00);
+	}
 	return 0;
 }
 
@@ -907,7 +979,10 @@ static int wcd9320_spk_pa_event(struct snd_soc_dapm_widget *w,
 					   0x24, 0x00);
 		regmap_update_bits(wcd->regmap, TAIKO_A_LDO_H_MODE_1, 0x80, 0x80);
 		regmap_update_bits(wcd->regmap, WCD9XXX_A_RX_COM_BIAS, 0x80, 0x80);
-		regmap_update_bits(wcd->regmap, WCD9XXX_A_BUCK_MODE_1, 0x04, 0x04);
+		regmap_write(wcd->regmap, TAIKO_A_CDC_CLSH_B1_CTL, 0x00);
+		regmap_update_bits(wcd->regmap, WCD9XXX_A_BUCK_MODE_3, 0x0C, 0x0C);
+		regmap_update_bits(wcd->regmap, WCD9XXX_A_BUCK_MODE_5, 0x02, 0x00);
+		regmap_update_bits(wcd->regmap, WCD9XXX_A_BUCK_MODE_1, 0x84, 0x84);
 		regmap_write(wcd->regmap, WCD9XXX_A_BUCK_MODE_4, 0xFF);
 		regmap_update_bits(wcd->regmap, WCD9XXX_A_NCP_STATIC, 0x3F, 0x08);
 		regmap_update_bits(wcd->regmap, WCD9XXX_A_NCP_EN, 0x01, 0x01);
@@ -945,15 +1020,22 @@ static int wcd9320_ear_pa_event(struct snd_soc_dapm_widget *w,
 	struct wcd9320_priv *wcd = snd_soc_component_get_drvdata(comp);
 
 	if (event & SND_SOC_DAPM_PRE_PMU) {
+		wcd->ear_active = true;
 		wcd9320_buck_ncp_ctrl(wcd, true);
+		regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CLSH_B1_CTL,
+				   0x10, 0x10);
 		regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CLK_RDAC_CLK_EN_CTL,
 				   0x01, 0x01);
 	} else if (event & SND_SOC_DAPM_POST_PMU) {
 		usleep_range(5000, 6000);
+		wcd9320_clsh_post_pa(wcd);
 	} else if (event & SND_SOC_DAPM_POST_PMD) {
 		usleep_range(5000, 6000);
+		regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CLSH_B1_CTL,
+				   0x10, 0x00);
 		regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CLK_RDAC_CLK_EN_CTL,
 				   0x01, 0x00);
+		wcd->ear_active = false;
 		wcd9320_buck_ncp_ctrl(wcd, false);
 	}
 	return 0;
@@ -965,9 +1047,13 @@ static int wcd9320_hph_dac_event(struct snd_soc_dapm_widget *w,
 	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
 	struct wcd9320_priv *wcd = snd_soc_component_get_drvdata(comp);
 	u8 bit = (w->reg == TAIKO_A_RX_HPH_R_DAC_CTL) ? 0x04 : 0x02;
+	u8 clsh_bit = (w->reg == TAIKO_A_RX_HPH_R_DAC_CTL) ? 0x04 : 0x08;
 
 	if (event & SND_SOC_DAPM_PRE_PMU) {
+		wcd->hph_active++;
 		wcd9320_buck_ncp_ctrl(wcd, true);
+		regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CLSH_B1_CTL,
+				   clsh_bit, clsh_bit);
 		regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CLK_RDAC_CLK_EN_CTL,
 				   bit, bit);
 		if (bit == 0x04)
@@ -979,7 +1065,8 @@ static int wcd9320_hph_dac_event(struct snd_soc_dapm_widget *w,
 					   0x40, 0x00);
 		regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CLK_RDAC_CLK_EN_CTL,
 				   bit, 0x00);
-		wcd9320_buck_ncp_ctrl(wcd, false);
+		regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CLSH_B1_CTL,
+				   clsh_bit, 0x00);
 	}
 	return 0;
 }
@@ -989,8 +1076,6 @@ static int wcd9320_hph_pa_event(struct snd_soc_dapm_widget *w,
 {
 	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
 	struct wcd9320_priv *wcd = snd_soc_component_get_drvdata(comp);
-	unsigned int cnp = 0;
-
 	if (event & SND_SOC_DAPM_PRE_PMU) {
 		u8 rdac_bit = (w->shift == 4) ? 0x04 : 0x02;
 
@@ -1000,14 +1085,14 @@ static int wcd9320_hph_pa_event(struct snd_soc_dapm_widget *w,
 				   rdac_bit, rdac_bit);
 		regmap_update_bits(wcd->regmap, TAIKO_A_RX_HPH_L_GAIN, 0x20, 0x20);
 		regmap_update_bits(wcd->regmap, TAIKO_A_RX_HPH_R_GAIN, 0x20, 0x20);
-		regmap_update_bits(wcd->regmap, TAIKO_A_RX_HPH_CNP_EN, 0x80, 0x80);
 	} else if (event & SND_SOC_DAPM_POST_PMU) {
-		usleep_range(10000, 11000);
+		usleep_range(20000, 21000);
+		wcd9320_clsh_post_pa(wcd);
 	} else if (event & SND_SOC_DAPM_POST_PMD) {
-		usleep_range(10000, 11000);
-		regmap_read(wcd->regmap, TAIKO_A_RX_HPH_CNP_EN, &cnp);
-		if ((cnp & 0x30) == 0)
-			regmap_update_bits(wcd->regmap, TAIKO_A_RX_HPH_CNP_EN, 0x80, 0x00);
+		usleep_range(20000, 21000);
+		if (wcd->hph_active > 0)
+			wcd->hph_active--;
+		wcd9320_buck_ncp_ctrl(wcd, false);
 	}
 	return 0;
 }
@@ -1093,6 +1178,46 @@ static int wcd9320_micbias_event(struct snd_soc_dapm_widget *w,
 		regmap_update_bits(wcd->regmap, ctl_reg, 0x80, 0x00);
 		regmap_update_bits(wcd->regmap, int_reg, 0x80, 0x00);
 		regmap_update_bits(wcd->regmap, cfilt_reg, 0x80, 0x00);
+	}
+	return 0;
+}
+
+static int wcd9320_dsm_mux_event(struct snd_soc_dapm_widget *w,
+				 struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
+	struct wcd9320_priv *wcd = snd_soc_component_get_drvdata(comp);
+	unsigned int val = 0;
+
+	if (event & SND_SOC_DAPM_POST_PMU) {
+		regmap_read(wcd->regmap, TAIKO_A_CDC_CONN_CLSH_CTL, &val);
+		if ((val & 0x30) == 0x10)
+			regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CONN_CLSH_CTL,
+					   0x0C, 0x04);
+		else if ((val & 0x30) == 0x20)
+			regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CONN_CLSH_CTL,
+					   0x0C, 0x08);
+	} else if (event & SND_SOC_DAPM_POST_PMD) {
+		regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CONN_CLSH_CTL,
+				   0x0C, 0x00);
+	}
+	return 0;
+}
+
+static int wcd9320_earmic_bias_event(struct snd_soc_dapm_widget *w,
+				     struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
+	struct wcd9320_priv *wcd = snd_soc_component_get_drvdata(comp);
+
+	if (event & SND_SOC_DAPM_PRE_PMU) {
+		if (wcd->earmic_bias_gpio) {
+			gpiod_set_value_cansleep(wcd->earmic_bias_gpio, 1);
+			msleep(20);
+		}
+	} else if (event & SND_SOC_DAPM_POST_PMD) {
+		if (wcd->earmic_bias_gpio)
+			gpiod_set_value_cansleep(wcd->earmic_bias_gpio, 0);
 	}
 	return 0;
 }
@@ -1250,7 +1375,9 @@ static const struct snd_soc_dapm_widget wcd9320_dapm_widgets[] = {
 	SND_SOC_DAPM_MIXER("RX1 CHAIN", TAIKO_A_CDC_RX1_B6_CTL, 5, 0, NULL, 0),
 	SND_SOC_DAPM_MIXER("RX2 CHAIN", TAIKO_A_CDC_RX2_B6_CTL, 5, 0, NULL, 0),
 
-	SND_SOC_DAPM_MUX("CLASS_H_DSM MUX", SND_SOC_NOPM, 0, 0, &class_h_dsm_mux),
+	SND_SOC_DAPM_MUX_E("CLASS_H_DSM MUX", SND_SOC_NOPM, 0, 0, &class_h_dsm_mux,
+			   wcd9320_dsm_mux_event,
+			   SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_POST_PMD),
 
 	/* Outputs: Speaker, Headphones, Earpiece */
 	SND_SOC_DAPM_OUTPUT("SPK_OUT"),
@@ -1299,6 +1426,9 @@ static const struct snd_soc_dapm_widget wcd9320_dapm_widgets[] = {
 			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_SUPPLY("Main Mic Bias", SND_SOC_NOPM, 0, 0,
 			    wcd9320_mainmic_bias_event,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_SUPPLY("Ear Mic Bias", SND_SOC_NOPM, 0, 0,
+			    wcd9320_earmic_bias_event,
 			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 
 	SND_SOC_DAPM_ADC_E("ADC1", NULL, TAIKO_A_CDC_TX_1_GAIN, 7, 0,
@@ -1411,11 +1541,13 @@ static const struct snd_soc_dapm_route wcd9320_audio_map[] = {
 
 	{"HPHL DAC", "Switch", "CLASS_H_DSM MUX"},
 	{"HPHL DAC", NULL, "RX_BIAS"},
+	{"HPHL DAC", NULL, "LDO_H"},
 	{"HPHL", NULL, "HPHL DAC"},
 	{"HEADPHONE", NULL, "HPHL"},
 
 	{"HPHR DAC", NULL, "RX2 CHAIN"},
 	{"HPHR DAC", NULL, "RX_BIAS"},
+	{"HPHR DAC", NULL, "LDO_H"},
 	{"HPHR", NULL, "HPHR DAC"},
 	{"HEADPHONE", NULL, "HPHR"},
 
@@ -1583,8 +1715,20 @@ static int wcd9320_slim_set_hw_params(struct wcd9320_priv *wcd,
 	if (!cfg->chs)
 		return -ENOMEM;
 
+	dai_data->active_port_mask = cfg->port_mask;
+	{
+		unsigned long pmask = cfg->port_mask;
+		int pid;
+		for_each_set_bit(pid, &pmask, 32) {
+			list_for_each_entry(ch, &dai_data->slim_ch_list, list) {
+				if (ch->port == pid) {
+					cfg->chs[i++] = ch->ch_num;
+					break;
+				}
+			}
+		}
+	}
 	list_for_each_entry(ch, &dai_data->slim_ch_list, list) {
-		cfg->chs[i++] = ch->ch_num;
 		if (direction == SNDRV_PCM_STREAM_PLAYBACK) {
 			u32 port_rx = ch->port - TAIKO_RX_PORT_START_NUMBER;
 
@@ -1646,25 +1790,42 @@ static void wcd9320_slim_stop_stream(struct wcd9320_priv *wcd,
 
 	if (dai_data->slim_started && dai_data->sruntime &&
 	    !IS_ERR(dai_data->sruntime)) {
-		slim_stream_disable(dai_data->sruntime);
-		slim_stream_unprepare(dai_data->sruntime);
+		int r1 = slim_stream_disable(dai_data->sruntime);
+		int r2 = slim_stream_unprepare(dai_data->sruntime);
+		dev_dbg(wcd->dev, "slim_stop(%s): disable=%d unprepare=%d active_mask=0x%x\n",
+			 stream == SNDRV_PCM_STREAM_CAPTURE ? "CAP" : "PB",
+			 r1, r2, dai_data->active_port_mask);
 		dai_data->slim_started = false;
 	}
 
-	list_for_each_entry(ch, &dai_data->slim_ch_list, list) {
-		if (stream == SNDRV_PCM_STREAM_CAPTURE) {
-			regmap_write(wcd->if_regmap,
-				     WCD9320_SB_PGD_PORT_TX_CFG(ch->port), 0x00);
-			regmap_write(wcd->if_regmap,
-				     WCD9320_SB_PGD_TX_PORT_MULTI_CH_0(ch->port), 0x00);
-			regmap_write(wcd->if_regmap,
-				     WCD9320_SB_PGD_TX_PORT_MULTI_CH_1(ch->port), 0x00);
-		} else {
-			regmap_write(wcd->if_regmap,
-				     WCD9320_SB_PGD_PORT_RX_CFG(ch->port), 0x00);
-			regmap_write(wcd->if_regmap,
-				     WCD9320_SB_PGD_RX_PORT_MULTI_CH_0(ch->port), 0x00);
+	{
+		unsigned long pmask = dai_data->active_port_mask;
+		int pid;
+		list_for_each_entry(ch, &dai_data->slim_ch_list, list)
+			pmask |= BIT(ch->port);
+		for_each_set_bit(pid, &pmask, 32) {
+			if (stream == SNDRV_PCM_STREAM_CAPTURE) {
+				regmap_write(wcd->if_regmap,
+					     WCD9320_SB_PGD_PORT_TX_CFG(pid), 0x00);
+				regmap_write(wcd->if_regmap,
+					     WCD9320_SB_PGD_TX_PORT_MULTI_CH_0(pid), 0x00);
+				regmap_write(wcd->if_regmap,
+					     WCD9320_SB_PGD_TX_PORT_MULTI_CH_1(pid), 0x00);
+				regmap_update_bits(wcd->if_regmap,
+						   TAIKO_SLIM_PGD_PORT_INT_TX_EN0 + (pid / 8),
+						   BIT(pid % 8), 0x00);
+			} else {
+				regmap_write(wcd->if_regmap,
+					     WCD9320_SB_PGD_PORT_RX_CFG(pid), 0x00);
+				regmap_write(wcd->if_regmap,
+					     WCD9320_SB_PGD_RX_PORT_MULTI_CH_0(pid), 0x00);
+			}
 		}
+		if (stream == SNDRV_PCM_STREAM_CAPTURE) {
+			regmap_write(wcd->if_regmap, TAIKO_SLIM_PGD_PORT_INT_CLR_TX_0, 0xFF);
+			regmap_write(wcd->if_regmap, TAIKO_SLIM_PGD_PORT_INT_CLR_TX_1, 0xFF);
+		}
+		dai_data->active_port_mask = 0;
 	}
 }
 
@@ -1690,6 +1851,8 @@ static int wcd9320_hw_free(struct snd_pcm_substream *substream,
 		wcd->wire_started = false;
 	}
 	wcd9320_slim_stop_stream(wcd, dai_data, substream->stream);
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+		regmap_write(wcd->if_regmap, TAIKO_SLIM_PGD_PORT_INT_CLR_TX_0, 0xFF);
 	kfree(dai_data->sconfig.chs);
 	dai_data->sconfig.chs = NULL;
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK && dai_data->hw_rx_clk) {
@@ -1729,21 +1892,29 @@ static int wcd9320_hw_params(struct snd_pcm_substream *substream,
 	dai_data->sconfig.rate = params_rate(params);
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
-		u8 rx_sb_mask = (params_channels(params) >= 2) ? 0x0F : 0x03;
-		u8 rx_sb_val = (params_width(params) == 16) ?
-			       ((params_channels(params) >= 2) ? 0x0A : 0x02) : 0x00;
 		u8 rx_clk_mask = (params_channels(params) >= 2) ? 0x43 : 0x41;
+		struct wcd9320_slim_ch *ch;
+		u8 sb_fmt = (params_width(params) == 16) ? 0x02 : 0x00;
+		unsigned int r3ae = 0;
+
+		if (wire_lb != 2 && !dai_data->hw_rx_clk) {
+			wcd9320_enable_bg_clk(wcd, true);
+			dai_data->hw_rx_clk = true;
+		}
 		ret = wcd9320_set_interpolator_rate(wcd, dai_data, params_rate(params));
 		if (ret)
 			return ret;
-		regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CONN_RX_SB_B1_CTL,
-				   rx_sb_mask, rx_sb_val);
+		list_for_each_entry(ch, &dai_data->slim_ch_list, list) {
+			u32 idx = ch->port - TAIKO_RX_PORT_START_NUMBER;
+			if (idx < 4)
+				regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CONN_RX_SB_B1_CTL,
+						   0x03 << (idx * 2), sb_fmt << (idx * 2));
+			else if (idx < 7)
+				regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CONN_RX_SB_B2_CTL,
+						   0x03 << ((idx - 4) * 2), sb_fmt << ((idx - 4) * 2));
+		}
+		regmap_read(wcd->regmap, TAIKO_A_CDC_CONN_RX_SB_B1_CTL, &r3ae);
 		if (wire_lb != 2) {
-			/* Enable MCLK + RX digital clocks BEFORE SLIM RX enable (and BEFORE Q6AFE_START) */
-			if (!dai_data->hw_rx_clk) {
-				wcd9320_enable_bg_clk(wcd, true);
-				dai_data->hw_rx_clk = true;
-			}
 			regmap_update_bits(wcd->regmap, WCD9XXX_A_CDC_CLK_OTHR_CTL, 0x04, 0x04);
 			regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CLK_RX_B1_CTL, rx_clk_mask, rx_clk_mask);
 			regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CLK_RX_B2_CTL, 0x10, 0x10);
@@ -1753,6 +1924,12 @@ static int wcd9320_hw_params(struct snd_pcm_substream *substream,
 				dai_data->hw_rx_clk = false;
 				return ret;
 			}
+			dev_dbg(wcd->dev, "hw_params PB: rate=%u width=%u pcm_ch=%u slim_ch=%u port_mask=0x%lx ch0=%u ch1=%u 3ae=0x%02x\n",
+				 params_rate(params), params_width(params), params_channels(params),
+				 dai_data->sconfig.ch_count, dai_data->sconfig.port_mask,
+				 dai_data->sconfig.ch_count > 0 ? dai_data->sconfig.chs[0] : 0,
+				 dai_data->sconfig.ch_count > 1 ? dai_data->sconfig.chs[1] : 0,
+				 r3ae);
 			regmap_write(wcd->if_regmap, TAIKO_SLIM_PGD_PORT_INT_CLR_RX_0, 0xFF);
 			if (dai_data->sruntime && !IS_ERR(dai_data->sruntime)) {
 				ret = slim_stream_prepare(dai_data->sruntime, &dai_data->sconfig);
@@ -1809,34 +1986,39 @@ static int wcd9320_hw_params(struct snd_pcm_substream *substream,
 		return ret;
 	}
 
-	if (tx_test_mode & 8192) {
-		if (!wcd->hw_tx_clk) {
-			wcd9320_enable_bg_clk(wcd, true);
-			wcd->hw_tx_clk = true;
-		}
-		regmap_update_bits(wcd->regmap, WCD9XXX_A_CDC_CLK_OTHR_CTL, 0x04, 0x04);
-		regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CLK_TX_RESET_B1_CTL, BIT(5), BIT(5));
-		regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CLK_TX_RESET_B1_CTL, BIT(5), 0x00);
-		regmap_update_bits(wcd->regmap, TAIKO_A_CDC_CLK_TX_CLK_EN_B1_CTL, BIT(5), BIT(5));
+	if (!wcd->hw_tx_clk) {
+		wcd9320_enable_bg_clk(wcd, true);
+		wcd->hw_tx_clk = true;
 	}
+	regmap_update_bits(wcd->regmap, WCD9XXX_A_CDC_CLK_OTHR_CTL, 0x04, 0x04);
 	wcd9320_set_decimator_rate(wcd, dai_data, params_rate(params));
 	regmap_write(wcd->if_regmap, TAIKO_SLIM_PGD_PORT_INT_CLR_TX_0, 0xFF);
 	ret = wcd9320_slim_set_hw_params(wcd, dai_data, substream->stream);
-	if (ret)
+	if (ret) {
+		wcd9320_enable_bg_clk(wcd, false);
+		wcd->hw_tx_clk = false;
 		return ret;
-	if (tx_test_mode & 128)
-		regmap_write(wcd->if_regmap, WCD9320_SB_PGD_TX_PORT_MULTI_CH_0(6), 0xFF);
-	if (0 && dai_data->sruntime && !IS_ERR(dai_data->sruntime)) {
-		unsigned int st36 = 0, src76 = 0, src70 = 0;
-		ret = slim_stream_prepare(dai_data->sruntime, &dai_data->sconfig);
-		if (!ret)
-			ret = slim_stream_enable(dai_data->sruntime);
-		if (!ret)
-			dai_data->slim_started = true;
-		regmap_read(wcd->if_regmap, 0x036, &st36);
-		regmap_read(wcd->if_regmap, 0x076, &src76);
-		regmap_read(wcd->if_regmap, 0x070, &src70);
-	} else {
+	}
+	if (dai_data->sruntime && !IS_ERR(dai_data->sruntime)) {
+		int r_prep, r_en = 0;
+		r_prep = slim_stream_prepare(dai_data->sruntime, &dai_data->sconfig);
+		if (!r_prep) {
+			r_en = slim_stream_enable(dai_data->sruntime);
+			if (r_en)
+				slim_stream_unprepare(dai_data->sruntime);
+			else
+				dai_data->slim_started = true;
+		}
+		ret = r_prep ? r_prep : r_en;
+		dev_dbg(wcd->dev, "hw_params CAP: rate=%u ch=%u port_mask=0x%lx ch0=%u prep=%d en=%d\n",
+			 params_rate(params), dai_data->sconfig.ch_count,
+			 dai_data->sconfig.port_mask,
+			 dai_data->sconfig.ch_count > 0 ? dai_data->sconfig.chs[0] : 0,
+			 r_prep, r_en);
+	}
+	if (ret && wcd->hw_tx_clk) {
+		wcd9320_enable_bg_clk(wcd, false);
+		wcd->hw_tx_clk = false;
 	}
 	return ret;
 }
@@ -2083,35 +2265,7 @@ static int wcd9320_trigger(struct snd_pcm_substream *substream, int cmd,
 			regmap_read(wcd->if_regmap, TAIKO_SLIM_PGD_PORT_INT_RX_SOURCE0, &src60);
 			regmap_read(wcd->if_regmap, TAIKO_SLIM_PGD_PORT_INT_RX_SOURCE0 + 6, &src66);
 		}
-		if (dai_data->slim_started && dai_data->sruntime &&
-		    !IS_ERR(dai_data->sruntime)) {
-			slim_stream_disable(dai_data->sruntime);
-			slim_stream_unprepare(dai_data->sruntime);
-			dai_data->slim_started = false;
-		}
-		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
-			struct wcd9320_slim_ch *ch;
-
-			list_for_each_entry(ch, &dai_data->slim_ch_list, list) {
-				regmap_write(wcd->if_regmap,
-					     WCD9320_SB_PGD_PORT_TX_CFG(ch->port),
-					     0x00);
-				regmap_write(wcd->if_regmap,
-					     WCD9320_SB_PGD_TX_PORT_MULTI_CH_0(ch->port),
-					     0x00);
-			}
-		} else {
-			struct wcd9320_slim_ch *ch;
-
-			list_for_each_entry(ch, &dai_data->slim_ch_list, list) {
-				regmap_write(wcd->if_regmap,
-					     WCD9320_SB_PGD_PORT_RX_CFG(ch->port),
-					     0x00);
-				regmap_write(wcd->if_regmap,
-					     WCD9320_SB_PGD_RX_PORT_MULTI_CH_0(ch->port),
-					     0x00);
-			}
-		}
+		wcd9320_slim_stop_stream(wcd, dai_data, substream->stream);
 		break;
 	default:
 		break;
@@ -2313,10 +2467,10 @@ static int wcd9320_bring_up(struct wcd9320_priv *wcd)
 	regmap_update_bits(rm, TAIKO_A_MICB_CFILT_1_VAL, 0xFC, (24 << 2));
 	regmap_update_bits(rm, TAIKO_A_MICB_CFILT_2_VAL, 0xFC, (38 << 2));
 	regmap_update_bits(rm, TAIKO_A_MICB_CFILT_3_VAL, 0xFC, (38 << 2));
-	regmap_update_bits(rm, TAIKO_A_MICB_1_CTL, 0x60, (0 << 5));
-	regmap_update_bits(rm, TAIKO_A_MICB_2_CTL, 0x60, (1 << 5));
-	regmap_update_bits(rm, TAIKO_A_MICB_3_CTL, 0x60, (2 << 5));
-	regmap_update_bits(rm, TAIKO_A_MICB_4_CTL, 0x60, (2 << 5));
+	regmap_update_bits(rm, TAIKO_A_MICB_1_CTL, 0x7E, (0 << 5));
+	regmap_update_bits(rm, TAIKO_A_MICB_2_CTL, 0x7E, (1 << 5));
+	regmap_update_bits(rm, TAIKO_A_MICB_3_CTL, 0x7E, (2 << 5));
+	regmap_update_bits(rm, TAIKO_A_MICB_4_CTL, 0x7E, (2 << 5));
 
 	return 0;
 }
@@ -2415,6 +2569,8 @@ static int wcd9320_slim_probe(struct slim_device *sdev)
 
 	wcd->mainmic_bias_gpio = devm_gpiod_get_optional(dev, "mainmic-bias",
 							 GPIOD_OUT_LOW);
+	wcd->earmic_bias_gpio = devm_gpiod_get_optional(dev, "earmic-bias",
+							GPIOD_OUT_LOW);
 	if (IS_ERR(wcd->mainmic_bias_gpio))
 		return dev_err_probe(dev, PTR_ERR(wcd->mainmic_bias_gpio),
 				     "Failed to get mainmic-bias gpio\n");

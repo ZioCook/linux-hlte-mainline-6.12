@@ -1156,6 +1156,7 @@ static int qcom_slim_ngd_disable_stream(struct slim_stream_runtime *rt)
 				txn.mt);
 	}
 
+	dev_dbg(&sdev->dev, "disable_stream: num_ports=%d ch0=%u ret=%d\n", rt->num_ports, rt->ports[0].ch.id, ret);
 	return ret;
 }
 

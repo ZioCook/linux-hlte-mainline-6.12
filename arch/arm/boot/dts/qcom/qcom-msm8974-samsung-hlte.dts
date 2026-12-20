@@ -203,8 +203,9 @@
 			"MultiMedia1 Capture", "MM_UL1",
 			"MultiMedia3 Capture", "MM_UL3",
 			"AMIC1", "Main Mic Bias",
+			"AMIC2", "Ear Mic Bias",
 			"AMIC2", "MIC BIAS2 External",
-			"AMIC3", "MIC BIAS3 External";
+			"AMIC3", "MIC BIAS1 External";
 
 		mm1-dai-link {
 			link-name = "MultiMedia1";
@@ -552,6 +553,13 @@
 
 	mainmic_bias_pin: mainmic-bias-state {
 		pins = "gpio33";
+		function = "normal";
+		bias-disable;
+		power-source = <PM8941_GPIO_S3>;
+	};
+
+	earmic_bias_pin: earmic-bias-state {
+		pins = "gpio34";
 		function = "normal";
 		bias-disable;
 		power-source = <PM8941_GPIO_S3>;
@@ -1172,10 +1180,11 @@
 			compatible = "slim217,a0";
 			reg = <1 0>;
 			pinctrl-names = "default";
-			pinctrl-0 = <&cdc_reset_pin &cdc_mclk_pin &mainmic_bias_pin>;
+			pinctrl-0 = <&cdc_reset_pin &cdc_mclk_pin &mainmic_bias_pin &earmic_bias_pin>;
 
 			reset-gpios = <&tlmm 78 GPIO_ACTIVE_HIGH>;
 			mainmic-bias-gpios = <&pm8941_gpios 33 GPIO_ACTIVE_HIGH>;
+			earmic-bias-gpios = <&pm8941_gpios 34 GPIO_ACTIVE_HIGH>;
 			slim-ifc-dev = <&taiko_ifd>;
 			#sound-dai-cells = <1>;
 			clocks = <&pm8941_clkdiv 1>;

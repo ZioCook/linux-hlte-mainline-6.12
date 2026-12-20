@@ -24,7 +24,9 @@ static int apq8096_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 
 	rate->min = rate->max = 48000;
 	if (of_device_is_compatible(rtd->card->dev->of_node, "qcom,msm8974-sndcard")) {
-		if (rtd->dai_link->dpcm_playback) {
+		struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+
+		if (snd_soc_dai_stream_valid(cpu_dai, SNDRV_PCM_STREAM_PLAYBACK)) {
 			channels->min = 2;
 			channels->max = 2;
 		} else {
