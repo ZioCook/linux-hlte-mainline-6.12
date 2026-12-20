@@ -8,6 +8,7 @@
 #include <linux/property.h>
 #include <linux/cpufreq.h>
 #include <linux/mutex.h>
+#include <linux/pm.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
@@ -350,6 +351,7 @@ static const struct of_device_id krait_cc_match_table[] = {
 MODULE_DEVICE_TABLE(of, krait_cc_match_table);
 
 static struct clk *krait_l2_clk;
+static struct clk *krait_cpu_clks[4];
 static struct device *krait_l2_dev;
 static struct regulator *krait_l2_reg;
 static DEFINE_MUTEX(krait_l2_lock);
@@ -358,6 +360,10 @@ static unsigned int krait_cpu_floor[4];
 static unsigned int krait_cur_l2_khz;
 static unsigned int krait_cur_lvl;
 static int krait_cur_uv;
+static unsigned int krait_saved_l2_khz;
+static unsigned int krait_saved_lvl;
+static int krait_saved_uv;
+static bool krait_pm_saved;
 
 #define KRAIT_L2_MAX_UV 1150000
 
@@ -647,6 +653,7 @@ static int krait_cc_probe(struct platform_device *pdev)
 			for (cpu = 0; cpu < 4; cpu++) {
 				unsigned int r = clk_get_rate(clks[cpu]) / 1000;
 
+				krait_cpu_clks[cpu] = clks[cpu];
 				krait_cpu_active[cpu] = r;
 				krait_cpu_floor[cpu] = r;
 				if (cpu_online(cpu) && r > max_boot_khz)
@@ -681,11 +688,68 @@ static int krait_cc_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static int __maybe_unused krait_cc_suspend_late(struct device *dev)
+{
+	unsigned int cpu, max_real_khz = 0;
+	unsigned int target_l2, target_lvl;
+	int target_uv;
+
+	(void)dev;
+	if (!krait_l2_clk)
+		return 0;
+
+	mutex_lock(&krait_l2_lock);
+	krait_saved_l2_khz = krait_cur_l2_khz;
+	krait_saved_lvl = krait_cur_lvl;
+	krait_saved_uv = krait_cur_uv;
+	krait_pm_saved = true;
+
+	for (cpu = 0; cpu < 4; cpu++) {
+		if (cpu_online(cpu) && krait_cpu_clks[cpu]) {
+			unsigned int r = clk_get_rate(krait_cpu_clks[cpu]) / 1000;
+
+			if (r > max_real_khz)
+				max_real_khz = r;
+		}
+	}
+	if (!max_real_khz)
+		max_real_khz = 300000;
+
+	krait_l2_map(max_real_khz, &target_l2, &target_lvl, &target_uv);
+	if (target_l2 < krait_cur_l2_khz || target_lvl < krait_cur_lvl ||
+	    target_uv < krait_cur_uv)
+		krait_l2_apply_locked(target_l2, target_lvl, target_uv);
+
+	mutex_unlock(&krait_l2_lock);
+	return 0;
+}
+
+static int __maybe_unused krait_cc_resume_early(struct device *dev)
+{
+	(void)dev;
+	if (!krait_l2_clk)
+		return 0;
+
+	mutex_lock(&krait_l2_lock);
+	if (krait_pm_saved) {
+		krait_pm_saved = false;
+		krait_l2_apply_locked(krait_saved_l2_khz, krait_saved_lvl,
+				      krait_saved_uv);
+	}
+	mutex_unlock(&krait_l2_lock);
+	return 0;
+}
+
+static const struct dev_pm_ops krait_cc_pm_ops = {
+	SET_LATE_SYSTEM_SLEEP_PM_OPS(krait_cc_suspend_late, krait_cc_resume_early)
+};
+
 static struct platform_driver krait_cc_driver = {
 	.probe = krait_cc_probe,
 	.driver = {
 		.name = "krait-cc",
 		.of_match_table = krait_cc_match_table,
+		.pm = &krait_cc_pm_ops,
 	},
 };
 module_platform_driver(krait_cc_driver);

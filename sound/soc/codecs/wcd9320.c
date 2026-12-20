@@ -365,6 +365,15 @@ static void wcd9320_enable_bg_clk(struct wcd9320_priv *wcd, bool enable)
 		}
 	} else {
 		if (wcd->clk_users > 0 && --wcd->clk_users == 0) {
+			if (!wcd->ncp_users)
+				regmap_update_bits(rm, WCD9XXX_A_NCP_EN, 0x01, 0x00);
+			if (!wcd->buck_users)
+				regmap_update_bits(rm, WCD9XXX_A_BUCK_MODE_1, 0x80, 0x00);
+			if (!wcd->rx_bias_users)
+				regmap_update_bits(rm, WCD9XXX_A_RX_COM_BIAS, 0x80, 0x00);
+			regmap_update_bits(rm, TAIKO_A_LDO_H_MODE_1, 0x80, 0x00);
+			regmap_update_bits(rm, TAIKO_A_CDC_CLK_RX_B2_CTL, 0x10, 0x00);
+			regmap_update_bits(rm, WCD9XXX_A_CDC_CLK_OTHR_CTL, 0x04, 0x00);
 			regmap_update_bits(rm, WCD9XXX_A_CLK_BUFF_EN2, 0x04, 0x00);
 			usleep_range(50, 100);
 			regmap_update_bits(rm, WCD9XXX_A_CLK_BUFF_EN2, 0x02, 0x02);
@@ -916,6 +925,11 @@ static int wcd9320_spk_pa_event(struct snd_soc_dapm_widget *w,
 		if (wcd->is_v1)
 			regmap_update_bits(wcd->regmap, TAIKO_A_SPKR_DRV_DBG_PWRSTG,
 					   0x24, 0x24);
+		regmap_update_bits(wcd->regmap, TAIKO_A_SPKR_DRV_GAIN,
+				   0x04, 0x04);
+		if (!wcd->ncp_users)
+			regmap_update_bits(wcd->regmap, WCD9XXX_A_NCP_EN,
+					   0x01, 0x00);
 		if (wcd->spkdrv_reg)
 			regulator_disable(wcd->spkdrv_reg);
 		break;

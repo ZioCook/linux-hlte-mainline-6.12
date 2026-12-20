@@ -18,6 +18,7 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
@@ -418,6 +419,43 @@ static void ocmem_dev_remove(struct platform_device *pdev)
 	clk_disable_unprepare(ocmem->iface_clk);
 }
 
+static int __maybe_unused ocmem_suspend_late(struct device *dev)
+{
+	struct ocmem *ocmem = dev_get_drvdata(dev);
+
+	if (!ocmem)
+		return 0;
+
+	clk_disable_unprepare(ocmem->iface_clk);
+	clk_disable_unprepare(ocmem->core_clk);
+	return 0;
+}
+
+static int __maybe_unused ocmem_resume_early(struct device *dev)
+{
+	struct ocmem *ocmem = dev_get_drvdata(dev);
+	int ret;
+
+	if (!ocmem)
+		return 0;
+
+	ret = clk_prepare_enable(ocmem->core_clk);
+	if (ret)
+		return ret;
+
+	ret = clk_prepare_enable(ocmem->iface_clk);
+	if (ret) {
+		clk_disable_unprepare(ocmem->core_clk);
+		return ret;
+	}
+
+	return 0;
+}
+
+static const struct dev_pm_ops ocmem_pm_ops = {
+	SET_LATE_SYSTEM_SLEEP_PM_OPS(ocmem_suspend_late, ocmem_resume_early)
+};
+
 static const struct ocmem_config ocmem_8226_config = {
 	.num_regions = 1,
 	.macro_size = SZ_128K,
@@ -442,6 +480,7 @@ static struct platform_driver ocmem_driver = {
 	.driver = {
 		.name = "ocmem",
 		.of_match_table = ocmem_of_match,
+		.pm = &ocmem_pm_ops,
 	},
 };
 
